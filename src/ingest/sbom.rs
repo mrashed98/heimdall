@@ -177,7 +177,7 @@ fn component_cpes(c: &Component) -> Vec<String> {
             .iter()
             .cloned()
             .chain(from_props)
-            .filter(|c| !c.is_empty()),
+            .filter(|cpe| !cpe.is_empty()),
     );
     cpes
 }

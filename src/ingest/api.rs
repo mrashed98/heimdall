@@ -500,7 +500,7 @@ mod tests {
         format!("/api/v1/ingest/sbom?service=api&realm=dev-k3s&branch={branch}&default_branch=main")
     }
 
-    /// Issue #44: an image SBOM's licenses show in the license list, the
+    /// An image SBOM's licenses show in the license list, the
     /// license search and a service's components; none means `unknown`.
     #[sqlx::test(migrations = "./migrations")]
     async fn image_sbom_licenses_show_in_the_api(pool: PgPool) {

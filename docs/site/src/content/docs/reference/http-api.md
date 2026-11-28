@@ -167,11 +167,14 @@ Scope `read`. `404` if the service does not exist. Rows:
 }
 ```
 
-`licenses` holds one entry per CycloneDX license an SBOM gave the component:
-its SPDX `id`, else its `name`, else the whole `expression` (for example
-`"MIT OR Apache-2.0"`). It is `[]` when no SBOM gave one (the console shows
-"unknown"). An SBOM upload with licenses replaces the stored list; a source
-without license data, such as the cluster scanner, leaves it as it is.
+`licenses` holds the distinct licenses the last SBOM to list any gave the
+component, one per CycloneDX license: its SPDX `id`, else its `name`, else the
+whole `expression` (for example `"MIT OR Apache-2.0"`). It is `[]` when no SBOM
+gave one (the console shows "unknown"). An SBOM upload with licenses replaces
+the stored list; a source without license data, such as the cluster scanner,
+leaves it as it is; a license entry that doesn't fit CycloneDX's shape is
+skipped. A component is one package URL across every realm, so its licenses
+are the same in each.
 
 ### `GET /api/v1/trends`
 
@@ -203,24 +206,25 @@ caller cannot read its realm; a realm not in the config is a `400`.
 
 ### `GET /api/v1/components`
 
-Scope `read`. Finds every component whose package URL contains a text, with the
-services and images that carry it, for example every service on a
+Scope `read`. Finds every component whose package URL contains a text, or that
+has a given license, with the services and images that carry it, for example every service on a
 `log4j-core` older than 2.17. A service carries a component when the component
 is in its own inventory (any source) or inside an image it runs.
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `search` | required without `license` | Text the package URL contains, at least 2 characters, case-insensitive. `%` and `_` match themselves. |
-| `license` | none | Only components with this license in `licenses`, matched exactly (an expression is one license: `MIT OR Apache-2.0`). `unknown` also matches components with no license. With `license`, `search` is optional; when both are given, a component must match both. |
+| `license` | none | Only components with this license in `licenses`, matched exactly (an expression is one license: `MIT OR Apache-2.0`). `unknown` also matches components with no license. With `license`, `search` can be left out; when both are given, a component must match both. |
 | `version_lt` | none | Only versions below this one, compared as the matcher compares that package's versions: dpkg order for Debian and Ubuntu packages, semver for Go and npm, otherwise semver with dpkg order as the fallback. So `2.9.1` is below `2.17`. A version that cannot be compared is left out. |
 | `realms` | the caller's realms | Comma-separated realms to search. A realm not in the config is a `400`; realms the caller cannot read are ignored. |
 | `limit`, `offset` | `500`, `0` | Paging; `limit` is at most 5000. |
 
 Only components that a service in those realms carries are returned, and
 `services` and `images` list only what is in them. Rows are ordered by package
-name, then version as text. A search matching more than 10,000 components is a
-`400`: narrow the text. Neither `search` nor `license`, a `search` shorter than 2
-characters, or a NUL in either is also a `400`. Rows:
+name, then version as text. With `version_lt`, a search matching more than
+10,000 components is a `400`: narrow the search. Neither `search` nor
+`license`, a `search` shorter than 2 characters, or a NUL in either is also a
+`400`. Rows:
 
 ```json
 {

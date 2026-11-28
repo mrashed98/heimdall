@@ -21,8 +21,7 @@ pub struct InventoryItem {
     pub via_image_digest: Option<String>,
 }
 
-/// What an image SBOM says about one of its components.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ComponentFacts {
     pub purl: String,
     pub cpes: Vec<String>,
@@ -191,8 +190,7 @@ pub async fn store_image_sbom(
     store_image_components(pool, digest, image_ref, &components).await
 }
 
-/// Same as `store_image_sbom`, but with each component's CPEs (unioned onto
-/// the stored ones) and licenses (see `upsert_component`).
+/// `store_image_sbom` with each component's CPEs and licenses.
 pub async fn store_image_components(
     pool: &PgPool,
     digest: &str,
@@ -629,14 +627,10 @@ mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     async fn empty_licenses_keep_stored_and_non_empty_replace(pool: PgPool) {
-        let licenses = |pool: PgPool| async move {
-            let (l,): (Vec<String>,) =
-                sqlx::query_as("SELECT licenses FROM components WHERE purl = $1")
-                    .bind(A)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            l
+        let licenses = || {
+            sqlx::query_scalar::<_, Vec<String>>("SELECT licenses FROM components WHERE purl = $1")
+                .bind(A)
+                .fetch_one(&pool)
         };
         let facts = |licenses: &[&str]| ComponentFacts {
             purl: A.to_string(),
@@ -656,12 +650,12 @@ mod tests {
         replace_components(&pool, svc, Source::Cluster, &[item(A)])
             .await
             .unwrap();
-        assert_eq!(licenses(pool.clone()).await, ["MIT", "BSD-3-Clause"]);
+        assert_eq!(licenses().await.unwrap(), ["MIT", "BSD-3-Clause"]);
 
         store_image_components(&pool, "sha256:d1", "app:2", &[facts(&["Apache-2.0"])])
             .await
             .unwrap();
-        assert_eq!(licenses(pool.clone()).await, ["Apache-2.0"]);
+        assert_eq!(licenses().await.unwrap(), ["Apache-2.0"]);
     }
 
     #[sqlx::test(migrations = "./migrations")]
