@@ -172,7 +172,7 @@ component, one per CycloneDX license: its SPDX `id`, else its `name`, else the
 whole `expression` (for example `"MIT OR Apache-2.0"`). It is `[]` when no SBOM
 gave one (the console shows "unknown"). An SBOM upload with licenses replaces
 the stored list; a source without license data, such as the cluster scanner,
-leaves it as it is; a license entry that doesn't fit CycloneDX's shape is
+leaves it as it is; a license entry that doesn't fit CycloneDX's shape, or has a NUL in any field, is
 skipped. A component is one package URL across every realm, so its licenses
 are the same in each.
 
@@ -223,8 +223,8 @@ Only components that a service in those realms carries are returned, and
 `services` and `images` list only what is in them. Rows are ordered by package
 name, then version as text. With `version_lt`, a search matching more than
 10,000 components is a `400`: narrow the search. Also a `400`: a request with
-neither `search` nor `license` (either one alone is enough), a `search`
-shorter than 2 characters, or a NUL in either. Rows:
+neither `search` nor `license` (either one alone is enough; a blank one counts
+as not given), a `search` shorter than 2 characters, or a NUL in either. Rows:
 
 ```json
 {

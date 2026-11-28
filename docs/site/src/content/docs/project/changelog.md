@@ -19,6 +19,9 @@ binaries, checksums, container image tags and the Helm chart of each version.
   component rows, `GET /api/v1/components?license=`, and
   `GET /api/v1/licenses`. See the
   [HTTP API](/heimdall/reference/http-api/#get-apiv1licenses).
+- **Component search pages past 10,000 matches.** `GET /api/v1/components`
+  without `version_lt` no longer answers `400` when more than 10,000
+  components match; it pages them. With `version_lt` the cap stays.
 
 ## 0.5.0
 
