@@ -500,6 +500,128 @@ mod tests {
         format!("/api/v1/ingest/sbom?service=api&realm=dev-k3s&branch={branch}&default_branch=main")
     }
 
+    /// Issue #44: an image SBOM's licenses show in the license list, the
+    /// license search and a service's components; none means `unknown`.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn image_sbom_licenses_show_in_the_api(pool: PgPool) {
+        let (app, key, pool) = setup(pool).await;
+        let read = create_key(&pool, &[], "viewer", Scope::Read).await.unwrap();
+        let digest = format!("sha256:{}", "c".repeat(64));
+        let image_sbom = serde_json::json!({"bomFormat": "CycloneDX", "components": [
+            {"purl": "pkg:npm/mit-lib@1.0.0", "licenses": [{"license": {"id": "MIT"}}]},
+            {"purl": "pkg:npm/gpl-lib@1.0.0", "licenses": [{"license": {"id": "GPL-3.0"}}]},
+            {"purl": "pkg:npm/bare-lib@1.0.0"},
+        ]});
+        let uri = format!("/api/v1/ingest/image/{digest}?image_ref=reg.example/app");
+        let (st, body) = call(
+            &app,
+            &key,
+            "POST",
+            &uri,
+            serde_json::to_vec(&image_sbom).unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        // The service runs the image; its own oci component has no license either.
+        let cluster = serde_json::json!({"realm": "dev-k3s", "services": [{"name": "api", "items": [{
+            "purl": "pkg:oci/app@sha256%3Acc?repository_url=reg.example/app",
+            "direct": true, "via_image_digest": digest,
+        }]}]});
+        let body = serde_json::to_vec(&cluster).unwrap();
+        let (st, _) = call(&app, &key, "POST", "/api/v1/ingest/cluster", body).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, licenses) = call(&app, &read, "GET", "/api/v1/licenses", vec![]).await;
+        assert_eq!(st, StatusCode::OK, "{licenses}");
+        assert_eq!(
+            licenses,
+            serde_json::json!([
+                {"license": "unknown", "components": 2, "services": 1},
+                {"license": "GPL-3.0", "components": 1, "services": 1},
+                {"license": "MIT", "components": 1, "services": 1},
+            ])
+        );
+
+        let uri = "/api/v1/components?license=GPL-3.0";
+        let (st, rows) = call(&app, &read, "GET", uri, vec![]).await;
+        assert_eq!(st, StatusCode::OK, "{rows}");
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+        assert_eq!(rows[0]["purl"], "pkg:npm/gpl-lib@1.0.0");
+        assert_eq!(rows[0]["licenses"], serde_json::json!(["GPL-3.0"]));
+        assert_eq!(rows[0]["services"][0]["name"], "api");
+        assert_eq!(rows[0]["images"], serde_json::json!(["reg.example/app"]));
+        let (_, rows) = call(
+            &app,
+            &read,
+            "GET",
+            "/api/v1/components?license=unknown",
+            vec![],
+        )
+        .await;
+        let mut purls: Vec<&str> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["purl"].as_str().unwrap())
+            .collect();
+        purls.sort();
+        assert_eq!(
+            purls,
+            [
+                "pkg:npm/bare-lib@1.0.0",
+                "pkg:oci/app@sha256%3Acc?repository_url=reg.example/app"
+            ]
+        );
+
+        // A CI upload's licenses show on the service's components.
+        let ci_sbom = serde_json::json!({"sbom": {"bomFormat": "CycloneDX", "components": [
+            {"purl": "pkg:npm/ci-lib@2.0.0", "licenses": [{"expression": "MIT OR Apache-2.0"}]},
+        ]}});
+        let uri = "/api/v1/ingest/sbom?service=api&realm=dev-k3s&branch=pr-1&default_branch=main";
+        let (st, body) = call(
+            &app,
+            &key,
+            "POST",
+            uri,
+            serde_json::to_vec(&ci_sbom).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            (st, body["source"].as_str()),
+            (StatusCode::OK, Some("ci")),
+            "{body}"
+        );
+        let id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'api'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // The API-key endpoint and the console's own.
+        for uri in [
+            format!("/api/v1/services/{id}/components"),
+            format!("/api/v1/ui/services/{id}/components"),
+        ] {
+            let (st, rows) = call(&app, &read, "GET", &uri, vec![]).await;
+            assert_eq!(st, StatusCode::OK, "{uri}: {rows}");
+            let licenses_of = |purl: &str| {
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["purl"] == purl)
+                    .map(|r| r["licenses"].clone())
+            };
+            assert_eq!(
+                licenses_of("pkg:npm/ci-lib@2.0.0"),
+                Some(serde_json::json!(["MIT OR Apache-2.0"])),
+                "{uri}"
+            );
+            assert_eq!(
+                licenses_of("pkg:oci/app@sha256%3Acc?repository_url=reg.example/app"),
+                Some(serde_json::json!([])),
+                "{uri}"
+            );
+        }
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn default_branch_upload_is_git(pool: PgPool) {
         let (app, key, _) = setup(pool).await;
