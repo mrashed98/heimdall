@@ -46,7 +46,8 @@ change got, because the bots read what is pushed, not what was reviewed (on
 #75 and #98 they found what the fix commits and the PR description added):
 
 1. Commit the fixes. Write the PR description (new, or the current one with
-   its claims updated) to `$(git rev-parse --git-common-dir)/review-pr/pr-body.md`.
+   its claims updated) to `$(git rev-parse --git-dir)/review-pr/pr-body.md`
+   (per worktree; verdicts, keyed by tree, are shared).
 2. Start one fresh reviewer on `git diff <reviewed head>..HEAD` plus that PR
    description: bugs, every claim against the code, and docs anywhere in the
    repo the branch made stale. It must not be an agent that wrote a fix.
