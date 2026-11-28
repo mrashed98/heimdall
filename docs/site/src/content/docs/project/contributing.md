@@ -45,7 +45,7 @@ these are the same commands:
 ```bash
 make check     # every step (needs Postgres, Docker, helm, kubeconform, cargo-deny)
 make lint      # fmt, versions, links, ci-sync, scripts, clippy and web; not test, audit, docs, helm or docker
-make hooks     # before every commit: `make fast` on the staged files, then `make review`
+make hooks     # before every commit: `make fast` on the staged files, then `make review`; before a push: a review PASS
 ```
 
 `scripts/check.sh --list` names the steps; `scripts/check.sh test web` runs
