@@ -6,7 +6,9 @@
 #
 # Fails the commit on a FAIL verdict, on no verdict (usage limit, crash), on
 # a PASS from a claude run that exited non-zero, or if the review changed the
-# index or the working tree (untracked files included, by content).
+# index or the working tree (untracked files included, by content). A PASS is
+# recorded for the staged tree, so the commit can be pushed
+# (scripts/review-gate.sh).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -62,7 +64,7 @@ fi
 # The skill ends its reply with the verdict; anything after it is no verdict.
 last="$(awk 'NF { line = $0 } END { print line }' "$log")"
 case "$code:$last" in
-  "0:REVIEW-PR VERDICT: PASS") exit 0 ;;
+  "0:REVIEW-PR VERDICT: PASS") scripts/review-gate.sh record PASS "$staged"; exit 0 ;;
   *":REVIEW-PR VERDICT: FAIL") echo "review-pr: findings above; fix them, or HEIMDALL_SKIP_AI_REVIEW=1 to commit anyway" >&2; exit 1 ;;
   *) echo "review-pr: no verdict as the last line, or claude exited $code. See $log, or HEIMDALL_SKIP_AI_REVIEW=1 to commit anyway" >&2; exit 1 ;;
 esac
