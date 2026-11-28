@@ -1402,6 +1402,63 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn license_listing_pages_past_the_search_cap(pool: PgPool) {
+        use crate::inventory::store::upsert_service;
+        let api = upsert_service(&pool, "prod", "api").await.unwrap();
+        let n = COMPONENT_SEARCH_CAP + 5;
+        sqlx::query("INSERT INTO components(purl,name_key,ecosystem,version) SELECT 'pkg:npm/p'||g||'@1','pkg:npm/p'||g,'npm','1' FROM generate_series(1,$1) g")
+            .bind(n as i32)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO service_components(service_id,component_id,source) SELECT $1,id,'cluster' FROM components")
+            .bind(api)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let key = create_key(&pool, &[], "viewer", Scope::Read).await.unwrap();
+        let app = router(state(pool));
+        let purls = |body: &str| -> Vec<String> {
+            serde_json::from_str::<serde_json::Value>(body)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["purl"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (status, body) = get(
+            &app,
+            "/api/v1/components?license=unknown&limit=2&offset=0",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let first = purls(&body);
+        let (status, body) = get(
+            &app,
+            "/api/v1/components?license=unknown&limit=2&offset=2",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let second = purls(&body);
+        assert_eq!((first.len(), second.len()), (2, 2));
+        assert!(
+            first.iter().all(|p| !second.contains(p)),
+            "{first:?} {second:?}"
+        );
+        // version_lt is compared in Rust over every candidate, so it keeps the cap.
+        let (status, body) = get(
+            &app,
+            "/api/v1/components?license=unknown&version_lt=2",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn component_search_lists_where_a_component_runs(pool: PgPool) {
         use crate::inventory::store::upsert_service;
         let api = upsert_service(&pool, "prod", "api").await.unwrap();

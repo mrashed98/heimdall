@@ -105,8 +105,9 @@ async fn service_trend(State(state): State<AppState>, p: Principal, UrlPath(id):
     let sql = format!("SELECT row_to_json(t) FROM (SELECT {TREND_COLUMNS} FROM service_daily WHERE service_id=$1 AND {TREND_SINCE} ORDER BY day) t");
     Ok(Json(sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(id).bind(trend_days(&q)?).bind(state.clock.now().date_naive()).fetch_all(&state.pool).await?))
 }
-/// A search matching more components than this is refused, so one request
-/// never holds a whole inventory in memory; the caller narrows the text.
+/// `version_lt` is compared in Rust, over every candidate, so a search with it
+/// matching more components than this is refused: one request never holds a
+/// whole inventory in memory. Without it, SQL pages and nothing is capped.
 const COMPONENT_SEARCH_CAP: usize = 10_000;
 /// Every route by which a service in realms `$2` carries a component: its own
 /// rows (any source), and the contents of the images those rows run. `image`
@@ -123,39 +124,37 @@ fn carriers(only: &str) -> String {
       JOIN image_components ic ON ic.digest=sc.via_image_digest JOIN image_sboms i ON i.digest=ic.digest \
       WHERE {} )", only.replace("sc.component_id", "ic.component_id"))
 }
-/// The license a component with no license data is listed under, and the
-/// `license` value that finds such components (the console says the same).
+/// Also `UNKNOWN_LICENSE` in web/src/lib/data-pages.ts.
 const UNKNOWN_LICENSE: &str = "unknown";
 /// Components whose package URL contains `search` and whose licenses include
-/// `license` (`unknown` also matches components with none), at least one of
-/// the two given, each with the services and images that carry it in the
-/// caller's realms, directly or inside an image. `version_lt` keeps versions
-/// below it, compared the way the matcher compares that package's versions.
+/// `license` (`unknown` also matches components with none); at least one is
+/// required. Each comes with the services and images that carry it in the
+/// caller's realms. `version_lt` keeps versions below it, compared the way the
+/// matcher compares that package's versions.
 async fn component_search(State(state): State<AppState>, p: Principal, Query(q): Query<UiQuery>) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let realms = ui_realms(&state, &p, &q)?;
-    let search = given(&q.search).map(str::trim);
+    let search = given(&q.search).map(str::trim).filter(|s| !s.is_empty());
     let license = given(&q.license).map(str::trim).filter(|l| !l.is_empty());
-    if license.is_some_and(|l| l.contains('\0')) { return Err(ApiError::BadRequest("license must not contain NUL".into())); }
-    if search.is_some() || license.is_none() {
-        let s = search.unwrap_or("");
-        if s.chars().count() < 2 || s.contains('\0') { return Err(ApiError::BadRequest("search needs at least 2 characters and no NUL (or give license)".into())); }
-    }
+    if search.is_none() && license.is_none() { return Err(ApiError::BadRequest("give search (at least 2 characters) or license".into())); }
+    if search.is_some_and(|s| s.chars().count() < 2) { return Err(ApiError::BadRequest("search needs at least 2 characters".into())); }
+    if search.into_iter().chain(license).any(|v| v.contains('\0')) { return Err(ApiError::BadRequest("search and license must not contain NUL".into())); }
     let below = given(&q.version_lt).map(str::trim).filter(|v| !v.is_empty());
     let (limit, offset) = (parse_limit(&q.limit)? as usize, parse_offset(&q.offset)? as usize);
+    let (sql_limit, sql_offset) = if below.is_none() { (limit, offset) } else { (COMPONENT_SEARCH_CAP + 1, 0) };
     let pattern = search.map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
     let sql = format!("{} SELECT c.id,c.purl,c.version FROM components c WHERE ($1::text IS NULL OR c.purl ILIKE $1) \
         AND ($4::text IS NULL OR $4=ANY(c.licenses) OR ($4=$5 AND cardinality(c.licenses)=0)) \
-        AND c.id IN (SELECT component_id FROM carriers) ORDER BY c.name_key, c.version, c.id LIMIT $3", carriers("true"));
+        AND c.id IN (SELECT component_id FROM carriers) ORDER BY c.name_key, c.version, c.id LIMIT $3 OFFSET $6", carriers("true"));
     let candidates: Vec<(i64, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(pattern).bind(&realms).bind(COMPONENT_SEARCH_CAP as i64 + 1).bind(license).bind(UNKNOWN_LICENSE).fetch_all(&state.pool).await?;
-    if candidates.len() > COMPONENT_SEARCH_CAP { return Err(ApiError::BadRequest(format!("more than {COMPONENT_SEARCH_CAP} components match; narrow the search"))); }
+        .bind(pattern).bind(&realms).bind(sql_limit as i64).bind(license).bind(UNKNOWN_LICENSE).bind(sql_offset as i64).fetch_all(&state.pool).await?;
+    if below.is_some() && candidates.len() > COMPONENT_SEARCH_CAP { return Err(ApiError::BadRequest(format!("more than {COMPONENT_SEARCH_CAP} components match with version_lt; narrow the search"))); }
     let below_version = |purl: &str, version: &str, b: &str| {
         let ecosystem = crate::purl::osv_package(purl).map_or_else(|| "generic".to_owned(), |p| p.ecosystem);
         crate::version::compare(&ecosystem, version, b) == Some(std::cmp::Ordering::Less)
     };
     let page: Vec<i64> = candidates.into_iter()
         .filter(|(_, purl, version)| below.is_none_or(|b| below_version(purl, version, b)))
-        .skip(offset).take(limit).map(|(id, _, _)| id).collect();
+        .skip(offset - sql_offset).take(limit).map(|(id, _, _)| id).collect();
     let sql = format!("{} SELECT row_to_json(t) FROM (SELECT c.purl,c.name_key,c.ecosystem,c.version,c.licenses, \
         (SELECT coalesce(json_agg(json_build_object('id',s.id,'name',s.name,'realm',s.realm) ORDER BY s.realm,s.name),'[]') FROM services s WHERE s.id IN (SELECT service_id FROM carriers WHERE component_id=c.id)) AS services, \
         (SELECT coalesce(array_agg(DISTINCT image ORDER BY image),'{{}}') FROM carriers WHERE component_id=c.id AND image IS NOT NULL) AS images \
