@@ -4,6 +4,7 @@
   import Findings from './lib/Findings.svelte';
   import Finding from './lib/Finding.svelte';
   import Services from './lib/Services.svelte';
+  import Licenses from './lib/Licenses.svelte';
   import Releases from './lib/Releases.svelte';
   import Oaths from './lib/Oaths.svelte';
   import Access from './lib/Access.svelte';
@@ -34,6 +35,7 @@
   const headers: Record<string, [string, string]> = {
     overview: ['Overview', 'Risk across your realms'],
     inventory: ['Inventory', 'Services, their components and images'],
+    licenses: ['Licenses', 'What your components are licensed under, from their SBOMs'],
     releases: ['Releases & end of life', 'What the watchers found'],
     oaths: ['Oaths', 'Findings you chose to snooze or ignore, with the reason and who swore it'],
     settings: ['Settings', 'Members, API keys and the audit log']
@@ -43,6 +45,7 @@
     { href: '/', label: 'Overview', icon: 'overview' as const, current: current.page === 'overview' },
     { href: '/findings', label: 'Findings', icon: 'findings' as const, current: current.page === 'findings' || current.page === 'finding' },
     { href: '/services', label: 'Inventory', icon: 'inventory' as const, current: current.page === 'inventory' || current.page === 'service' },
+    { href: '/licenses', label: 'Licenses', icon: 'licenses' as const, current: current.page === 'licenses' },
     { href: '/releases', label: 'Releases', icon: 'releases' as const, current: current.page === 'releases' },
     { href: '/oaths', label: 'Oaths', icon: 'oaths' as const, current: current.page === 'oaths' },
     ...(admin ? [{ href: '/access', label: 'Settings', icon: 'settings' as const, current: current.page === 'settings', bottom: true }] : [])
@@ -122,6 +125,7 @@
         {#if header}<PageHeader title={header[0]} description={header[1]}>{#snippet actions()}{#if current.page !== 'settings'}{@render realmPicker()}{/if}{/snippet}</PageHeader>{/if}
         {#if current.page === 'overview'}<Overview realms={selected} {navigate} />
         {:else if current.page === 'inventory' || current.page === 'service'}<Services realms={selected} serviceId={current.page === 'service' ? current.id : null} />
+        {:else if current.page === 'licenses'}<Licenses realms={selected} />
         {:else if current.page === 'releases'}<Releases realms={selected} />
         {:else if current.page === 'oaths'}<Oaths realms={selected} grants={identity?.grants ?? []} />
         {:else if current.page === 'settings'}<Access availableRealms={realms.map(r => r.name)} />{/if}

@@ -1,8 +1,7 @@
 <script lang="ts">
- import { api, ApiError } from './api'; import { componentUrl } from './data-pages';
- import { Button, DataTable, EmptyState, ErrorState, Input, Pagination, Panel, Skeleton } from './ui';
+ import { api, ApiError } from './api'; import ComponentTable, { type ComponentRow as Row } from './ComponentTable.svelte'; import { componentUrl } from './data-pages';
+ import { Button, EmptyState, ErrorState, Input, Pagination, Panel, Skeleton } from './ui';
  let { realms }: {realms:string[]} = $props();
- type Row = {purl:string,version:string,services:{id:number,name:string,realm:string}[],images:string[]};
  let search=$state(''), below=$state(''), query=$state<{search:string,below:string}|null>(null), offset=$state(0), rows=$state<Row[]>([]), loading=$state(false), failed=$state(''), revision=$state(0);
  const tooShort=$derived(search.trim().length > 0 && search.trim().length < 2);
  $effect(()=>{realms.join(','); offset=0;});
@@ -19,9 +18,9 @@
 {#if query}
  <Panel flush>
  {#if loading}<Skeleton/>{:else if failed==='retry'}<ErrorState retry={()=>revision++}/>{:else if failed}<ErrorState message={failed}/>{:else if !rows.length}<EmptyState title={offset ? 'No more matching components' : 'No matching components'} body={query.below ? `Nothing matching "${query.search}" below ${query.below} in these realms.` : `Nothing matching "${query.search}" in these realms.`}/>{:else}
-  <DataTable label="Matching components"><thead><tr><th>Package URL</th><th>Version</th><th>Services</th><th>Images</th></tr></thead><tbody>{#each rows as row}<tr><td class="mono">{row.purl}</td><td class="mono">{row.version}</td><td><ul>{#each row.services as s}<li><a href={'/services/'+s.id+location.search}>{s.name}</a> <span class="muted">· {s.realm}</span></li>{/each}</ul></td><td>{#if row.images.length}<ul>{#each row.images as image}<li class="mono">{image}</li>{/each}</ul>{:else}<span class="muted">—</span>{/if}</td></tr>{/each}</tbody></DataTable>
+  <ComponentTable label="Matching components" {rows}/>
  {/if}
  {#if !failed && !loading}<Pagination {offset} count={rows.length} {loading} change={(n)=>offset=n}/>{/if}
  </Panel>
 {/if}
-<style>.search{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:var(--s3);align-items:start}.actions{display:flex;gap:var(--s2);padding-top:26px}@media (max-width:720px){.search{grid-template-columns:1fr}.actions{padding-top:0}}ul{margin:0;padding:0;list-style:none;display:grid;gap:2px}.mono{font-family:var(--font-mono);overflow-wrap:anywhere;font-size:var(--text-sm)}.muted{color:var(--muted)}</style>
+<style>.search{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:var(--s3);align-items:start}.actions{display:flex;gap:var(--s2);padding-top:26px}@media (max-width:720px){.search{grid-template-columns:1fr}.actions{padding-top:0}}</style>
