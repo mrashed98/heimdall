@@ -172,9 +172,9 @@ component, one per CycloneDX license: its SPDX `id`, else its `name`, else the
 whole `expression` (for example `"MIT OR Apache-2.0"`). It is `[]` when no SBOM
 gave one (the console shows "unknown"). An SBOM upload with licenses replaces
 the stored list; a source without license data, such as the cluster scanner,
-leaves it as it is; a license entry that doesn't fit CycloneDX's shape, or has a NUL in any field, is
-skipped. A component is one package URL across every realm, so its licenses
-are the same in each.
+leaves it as it is. A license entry that doesn't fit CycloneDX's shape, or has
+a NUL in its id, name or expression, is skipped. A component is one package
+URL across every realm, so its licenses are the same in each.
 
 ### `GET /api/v1/trends`
 
