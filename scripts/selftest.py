@@ -109,6 +109,9 @@ STATUS_CASES = [
     ("carry after the branch's own change was edited",
      "reviewed=$(git rev-parse HEAD) && sed -i.bak 's/^20$/twenty/' g && rm g.bak && git commit -qam edit && git push -q origin feat"
      " && FAKE_STATE=success scripts/review-status.sh carry $reviewed", False, None),
+    ("carry after a whitespace-only edit",
+     "reviewed=$(git rev-parse HEAD) && sed -i.bak 's/^1$/  1/' g && rm g.bak && git commit -qam ws && git push -q origin feat"
+     " && FAKE_STATE=success scripts/review-status.sh carry $reviewed", False, None),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),

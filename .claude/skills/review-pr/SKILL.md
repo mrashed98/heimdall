@@ -56,9 +56,10 @@ change got, because the bots read what is pushed, not what was reviewed (on
    file, then post the verdict on HEAD: `scripts/review-status.sh PASS` (or
    `FAIL`). The `review-pr` status is on that commit only, so a commit made
    after this needs this list again. After a rebase or update from `main`
-   that leaves the branch's own change the same, `scripts/review-status.sh
-   carry <reviewed sha>` moves the pass over; a conflict resolved by hand
-   changes it, so that needs this list again. The
+   that leaves the branch's own patch the same, `scripts/review-status.sh
+   carry <reviewed sha>` moves the pass over. It refuses when `main` edited
+   lines within 3 of the branch's changes, or a conflict was resolved by
+   hand; then this list runs again. The
    status covers the code, not the PR description: that one is this list's
    to review.
 

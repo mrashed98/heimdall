@@ -6,10 +6,14 @@
 #
 #   scripts/review-status.sh PASS|FAIL     for HEAD (committed and pushed)
 #   scripts/review-status.sh carry <sha>   <sha> passed, and HEAD makes the same
-#                                          change to the default branch (the
-#                                          same patch from where each branched
-#                                          off, e.g. a rebase onto a moved main):
-#                                          post the pass for HEAD too
+#                                          change to the default branch: the
+#                                          same patch, whitespace included,
+#                                          from where each branched off. A
+#                                          rebase onto a main that changed
+#                                          other lines keeps it; one that
+#                                          edited lines within 3 of the
+#                                          branch's changes, or a conflict
+#                                          resolved by hand, does not
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -36,8 +40,13 @@ case "$1" in
   FAIL) post "$head" failure "/review-pr found bugs or doc claims in this commit" ;;
   carry)
     old="$(git rev-parse --verify -q "$2^{commit}")" || die "no commit '$2'"
-    base="origin/$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)"
-    change() { git diff "$(git merge-base "$1" "$base")" "$1" | git patch-id --stable | cut -d ' ' -f 1; }
+    default="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)"
+    git fetch -q origin "$default"
+    base="origin/$default"
+    git rev-parse --verify -q "$base^{commit}" >/dev/null || die "no $base after fetching it from origin"
+    # Plumbing, so the user's diff config (color, external diff, textconv)
+    # can't change the patch; --verbatim, so whitespace counts.
+    change() { git diff-tree -r -p --binary "$(git merge-base "$1" "$base")" "$1" | git patch-id --verbatim | cut -d ' ' -f 1; }
     [[ -n "$(change "$head")" ]] || die "$(short "$head") changes nothing on $base; there is no review to carry"
     [[ "$(change "$old")" == "$(change "$head")" ]] ||
       die "$(short "$head") changes $base differently from $(short "$old"); review it"
