@@ -87,6 +87,7 @@ for name, mutate, says in MUTATIONS:
 FAKE_GH = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$*" in
+  "repo view --json defaultBranchRef"*) echo main ;;
   "repo view"*) echo o/r ;;
   "api repos/o/r/commits/"*)  # the real response shape, another context first
     printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s"}]}' "$FAKE_STATE" | jq -r "$4" ;;
@@ -98,8 +99,17 @@ STATUS_CASES = [
     ("PASS on the pushed HEAD", "git push -q origin HEAD:refs/heads/main && scripts/review-status.sh PASS", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("FAIL", "scripts/review-status.sh FAIL", True, "statuses/{head} -f state=failure -f context=review-pr"),
     ("uncommitted changes on a pushed HEAD", "echo x >> f; scripts/review-status.sh PASS; s=$?; git checkout -q f; exit $s", False, None),
-    ("carry to a commit with other files", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
-    ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin HEAD:refs/heads/main && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry with no change against main", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry across a rebase onto a moved main",
+     "git switch -qc feat && seq 1 30 > g && git add g && git commit -qm feat && git push -q origin feat"
+     " && git switch -q main && echo moved >> f && git commit -qam moved && git push -q origin main"
+     " && git switch -q feat && reviewed=$(git rev-parse HEAD) && git rebase -q main && git push -qf origin feat"
+     " && FAKE_STATE=success scripts/review-status.sh carry $reviewed",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry after the branch's own change was edited",
+     "reviewed=$(git rev-parse HEAD) && sed -i.bak 's/^20$/twenty/' g && rm g.bak && git commit -qam edit && git push -q origin feat"
+     " && FAKE_STATE=success scripts/review-status.sh carry $reviewed", False, None),
+    ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),
 ]

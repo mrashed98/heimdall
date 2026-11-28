@@ -55,8 +55,10 @@ change got, because the bots read what is pushed, not what was reviewed (on
 4. Push, then `gh pr create --body-file` / `gh pr edit --body-file` that
    file, then post the verdict on HEAD: `scripts/review-status.sh PASS` (or
    `FAIL`). The `review-pr` status is on that commit only, so a commit made
-   after this needs this list again. After a rebase that changed no file,
-   `scripts/review-status.sh carry <reviewed sha>` moves the pass over. The
+   after this needs this list again. After a rebase or update from `main`
+   that leaves the branch's own change the same, `scripts/review-status.sh
+   carry <reviewed sha>` moves the pass over; a conflict resolved by hand
+   changes it, so that needs this list again. The
    status covers the code, not the PR description: that one is this list's
    to review.
 

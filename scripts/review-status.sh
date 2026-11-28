@@ -5,8 +5,10 @@
 # unmergeable until that commit is reviewed too.
 #
 #   scripts/review-status.sh PASS|FAIL     for HEAD (committed and pushed)
-#   scripts/review-status.sh carry <sha>   HEAD has <sha>'s tree (a rebase that
-#                                          changed no file) and <sha> passed:
+#   scripts/review-status.sh carry <sha>   <sha> passed, and HEAD makes the same
+#                                          change to the default branch (the
+#                                          same patch from where each branched
+#                                          off, e.g. a rebase onto a moved main):
 #                                          post the pass for HEAD too
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -34,10 +36,13 @@ case "$1" in
   FAIL) post "$head" failure "/review-pr found bugs or doc claims in this commit" ;;
   carry)
     old="$(git rev-parse --verify -q "$2^{commit}")" || die "no commit '$2'"
-    [[ "$(git rev-parse "$old^{tree}")" == "$(git rev-parse "$head^{tree}")" ]] ||
-      die "$(short "$head") changes files $(short "$old") does not have; review it"
+    base="origin/$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)"
+    change() { git diff "$(git merge-base "$1" "$base")" "$1" | git patch-id --stable | cut -d ' ' -f 1; }
+    [[ -n "$(change "$head")" ]] || die "$(short "$head") changes nothing on $base; there is no review to carry"
+    [[ "$(change "$old")" == "$(change "$head")" ]] ||
+      die "$(short "$head") changes $base differently from $(short "$old"); review it"
     state="$(gh api "repos/$(repo)/commits/$old/status" --jq ".statuses[] | select(.context == \"$CONTEXT\") | .state" | head -n 1)"
     [[ "$state" == success ]] || die "$(short "$old") has no $CONTEXT success (it has '${state:-none}')"
-    post "$head" success "same files as $(short "$old"), which /review-pr passed"
+    post "$head" success "same change as $(short "$old"), which /review-pr passed"
     ;;
 esac
