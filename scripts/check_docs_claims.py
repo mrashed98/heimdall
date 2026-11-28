@@ -11,12 +11,13 @@ Usage: check_docs_claims.py [file ...]   (default: every .md/.mdx in the repo)
 
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SKIP = {"node_modules", "dist", "target", ".git", ".astro", "superpowers"}
-# Changelogs record the past, including what was then planned.
-SKIP_FILES = {"CHANGELOG.md", "docs/site/src/content/docs/project/changelog.md"}
+# Changelogs record the past, including what was then planned; superpowers
+# holds frozen plans.
+SKIP = ("CHANGELOG.md", "docs/site/src/content/docs/project/changelog.md", "docs/superpowers/")
 PROMISE = re.compile(
     r"\b(?:is|are|was|were) planned\b|\bplanned for\b|\bcoming soon\b|\bwill be (?:added|supported)\b"
     r"|\bin a (?:future|later) (?:release|version)\b|\bon the roadmap\b",
@@ -27,10 +28,15 @@ FIX = "say what Heimdall does today, and link planned work to the backlog (https
 # Each form the check claims to catch, and text it must let through.
 BAD = [
     "License tracking and policies are planned.",
-    "SPDX export is planned for 0.7.",
+    "SPDX export is planned.",
+    "VEX was planned.",
+    "Both were planned.",
+    "Planned for 0.7: SPDX export.",
     "LDAP sign-in is coming soon.",
-    "Jira will be added later.",
+    "Jira will be added.",
+    "OpenVEX will be supported.",
     "Arrives in a future release.",
+    "Arrives in a later version.",
     "VEX is on the roadmap.",
 ]
 GOOD = [
@@ -51,10 +57,13 @@ def docs(args: list[str]):
     if args:
         yield from (pathlib.Path(a) for a in args)
         return
-    for path in sorted(ROOT.rglob("*")):
-        rel = path.relative_to(ROOT)
-        if path.suffix in {".md", ".mdx"} and not SKIP & set(rel.parts) and rel.as_posix() not in SKIP_FILES:
-            yield path
+    # Tracked files only: not other worktrees under .claude/worktrees, nor
+    # node_modules.
+    tracked = subprocess.run(["git", "ls-files", "-z", "--", "*.md", "*.mdx"], cwd=ROOT,
+                             check=True, capture_output=True, text=True).stdout.split("\0")
+    for rel in sorted(filter(None, tracked)):
+        if not rel.startswith(SKIP):
+            yield ROOT / rel
 
 
 def main() -> None:

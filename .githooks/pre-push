@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Each pushed commit's tree needs a /review-pr PASS (scripts/review-gate.sh).
-# Enable with `make hooks`; skip one push with HEIMDALL_SKIP_AI_REVIEW=1.
+# The tree of each pushed branch tip needs a /review-pr PASS
+# (scripts/review-gate.sh). Enabled by `make hooks`, and for Claude Code by
+# `review-gate.sh install` at session start; skip one push with
+# HEIMDALL_SKIP_AI_REVIEW=1.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 revs=()

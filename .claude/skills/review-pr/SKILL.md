@@ -51,13 +51,13 @@ change got, because the bots read what is pushed, not what was reviewed (on
 2. Start one fresh reviewer on `git diff <reviewed head>..HEAD` plus that PR
    description: bugs, every claim against the code, and docs anywhere in the
    repo the branch made stale. It must not be an agent that wrote a fix.
-3. Repeat from the top of this list until it finds no bug or doc-claim, then
-   run step 1 on HEAD.
+3. Fix what it finds and go back to 1, until a reviewer finds no bug or
+   doc-claim. Then run step 1 (repo checks) on HEAD.
 4. Record the verdict for HEAD: `scripts/review-gate.sh record PASS` (or
    `FAIL`). Push and `gh pr create --body-file` / `gh pr edit --body-file`
-   that file. The push gate (`.claude/settings.json`, `.githooks/pre-push`)
-   refuses a tree with no PASS, so a commit made after this needs this list
-   again.
+   that file. The push gate (`.githooks/pre-push`) refuses a branch tip with
+   no PASS, so a commit made after this needs this list again. It checks the
+   tree, not the PR description: that one is this list's to review.
 
 Write the scope (base, files, intent from commits and PR description) once
 and give the same scope to every step.
