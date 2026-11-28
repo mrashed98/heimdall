@@ -41,12 +41,13 @@ case "$1" in
   carry)
     old="$(git rev-parse --verify -q "$2^{commit}")" || die "no commit '$2'"
     default="$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)"
-    git fetch -q origin "$default"
     base="origin/$default"
-    git rev-parse --verify -q "$base^{commit}" >/dev/null || die "no $base after fetching it from origin"
+    # An explicit destination: a single-branch or shallow clone's refspec
+    # would only write FETCH_HEAD.
+    git fetch -q origin "+refs/heads/$default:refs/remotes/$base"
     # Plumbing, so the user's diff config (color, external diff, textconv)
     # can't change the patch; --verbatim, so whitespace counts.
-    change() { git diff-tree -r -p --binary "$(git merge-base "$1" "$base")" "$1" | git patch-id --verbatim | cut -d ' ' -f 1; }
+    change() { env -u GIT_DIFF_OPTS git diff-tree -r -p --binary "$(git merge-base "$1" "$base")" "$1" | git patch-id --verbatim | cut -d ' ' -f 1; }
     [[ -n "$(change "$head")" ]] || die "$(short "$head") changes nothing on $base; there is no review to carry"
     [[ "$(change "$old")" == "$(change "$head")" ]] ||
       die "$(short "$head") changes $base differently from $(short "$old"); review it"

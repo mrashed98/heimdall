@@ -112,6 +112,15 @@ STATUS_CASES = [
     ("carry after a whitespace-only edit",
      "reviewed=$(git rev-parse HEAD) && sed -i.bak 's/^1$/  1/' g && rm g.bak && git commit -qam ws && git push -q origin feat"
      " && FAKE_STATE=success scripts/review-status.sh carry $reviewed", False, None),
+    ("carry with a user diff setting",
+     "git commit -q --allow-empty -m same && git push -q origin feat"
+     " && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=true"
+     " FAKE_STATE=success scripts/review-status.sh carry HEAD~1",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry in a single-branch clone",
+     "git config remote.origin.fetch +refs/heads/feat:refs/remotes/origin/feat && git update-ref -d refs/remotes/origin/main"
+     " && FAKE_STATE=success scripts/review-status.sh carry HEAD~1; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),
