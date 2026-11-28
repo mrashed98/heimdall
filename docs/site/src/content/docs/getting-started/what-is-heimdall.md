@@ -63,8 +63,10 @@ Heimdall is built to fit a small, shared cluster:
 ## What Heimdall does not do (yet)
 
 Heimdall has no multi-tenancy (one instance, one organisation, with realms
-inside it), no license compliance and no policy engine beyond the severity
-gate. License tracking and policies are planned.
+inside it), and no policy engine beyond the severity gate. It shows each
+component's licenses but does not judge them: no license compliance rules.
+Planned work is in the
+[backlog](https://github.com/mrashed98/heimdall/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement).
 
 ## Next steps
 

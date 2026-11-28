@@ -222,9 +222,9 @@ is in its own inventory (any source) or inside an image it runs.
 Only components that a service in those realms carries are returned, and
 `services` and `images` list only what is in them. Rows are ordered by package
 name, then version as text. With `version_lt`, a search matching more than
-10,000 components is a `400`: narrow the search. Neither `search` nor
-`license`, a `search` shorter than 2 characters, or a NUL in either is also a
-`400`. Rows:
+10,000 components is a `400`: narrow the search. Also a `400`: a request with
+neither `search` nor `license` (either one alone is enough), a `search`
+shorter than 2 characters, or a NUL in either. Rows:
 
 ```json
 {
@@ -244,7 +244,8 @@ name, then version as text. With `version_lt`, a search matching more than
 Scope `read`. Every license on the components the realms carry (in a service's
 own inventory, any source, or inside an image it runs), with how many distinct
 components have it and how many distinct services carry those components. A
-component with no license counts under `unknown`; one with two licenses counts
+component with no license counts under `unknown`, together with any an SBOM
+names `unknown`; one with two licenses counts
 under each. Rows are ordered by `components`, most first, then by license.
 
 | Parameter | Default | Meaning |

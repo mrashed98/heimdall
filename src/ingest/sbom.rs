@@ -143,17 +143,22 @@ fn push_new(into: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
 fn component_licenses(c: &Component) -> Vec<String> {
     let found = c.licenses.iter().filter_map(|choice| {
         let license = choice.license.as_ref();
-        [
+        let fields = [
             license.and_then(|l| l.id.as_deref()),
             license.and_then(|l| l.name.as_deref()),
             choice.expression.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        // Postgres text cannot hold NUL.
-        .find(|v| !v.is_empty() && !v.contains('\0'))
-        .map(str::to_string)
+        ];
+        // Postgres text cannot hold NUL; such an entry is skipped whole, not
+        // replaced by its next field.
+        if fields.iter().flatten().any(|v| v.contains('\0')) {
+            return None;
+        }
+        fields
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+            .map(str::to_string)
     });
     let mut licenses = Vec::new();
     push_new(&mut licenses, found);
@@ -287,6 +292,7 @@ mod tests {
             r#"["MIT"]"#,
             r#"[{"license":{"id":5}}]"#,
             r#"[{"license":{"id":"MI\u0000T"}}]"#,
+            r#"[{"license":{"id":"MI\u0000T","name":"MIT"}}]"#,
         ] {
             let json = format!(
                 r#"{{"bomFormat":"CycloneDX","components":[{{"purl":"pkg:npm/a@1","licenses":{licenses}}},{{"purl":"pkg:npm/b@1","licenses":[{{"license":{{"id":"MIT"}}}}]}}]}}"#
