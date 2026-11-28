@@ -7,6 +7,9 @@ use serde::Deserialize;
 pub struct SbomComponent {
     pub purl: String,
     pub cpes: Vec<String>,
+    /// One entry per CycloneDX license: SPDX id, else name, else the whole
+    /// expression. Empty means unknown.
+    pub licenses: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +49,21 @@ struct Component {
     #[serde(default)]
     properties: Vec<Property>,
     #[serde(default)]
+    licenses: Vec<LicenseChoice>,
+    #[serde(default)]
     components: Vec<Component>,
+}
+
+#[derive(Deserialize)]
+struct LicenseChoice {
+    license: Option<License>,
+    expression: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct License {
+    id: Option<String>,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -78,24 +95,23 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<ParsedSbom> {
 }
 
 /// Walk components depth-first. Components with the same purl are merged
-/// (their cpes are combined, keeping first-seen order).
+/// (their cpes and licenses are combined, keeping first-seen order).
 fn collect(list: &[Component], out: &mut Vec<SbomComponent>, skipped: &mut usize) {
     for c in list {
         match c.purl.as_deref().filter(|p| !p.is_empty()) {
             None => *skipped += 1,
             Some(purl) => {
                 let cpes = component_cpes(c);
+                let licenses = component_licenses(c);
                 match out.iter_mut().find(|e| e.purl == purl) {
                     Some(existing) => {
-                        for cpe in cpes {
-                            if !existing.cpes.contains(&cpe) {
-                                existing.cpes.push(cpe);
-                            }
-                        }
+                        push_new(&mut existing.cpes, cpes);
+                        push_new(&mut existing.licenses, licenses);
                     }
                     None => out.push(SbomComponent {
                         purl: purl.to_string(),
                         cpes,
+                        licenses,
                     }),
                 }
             }
@@ -104,8 +120,35 @@ fn collect(list: &[Component], out: &mut Vec<SbomComponent>, skipped: &mut usize
     }
 }
 
+/// Appends each item not already present, keeping first-seen order.
+fn push_new(into: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+    for item in items {
+        if !into.contains(&item) {
+            into.push(item);
+        }
+    }
+}
+
+fn component_licenses(c: &Component) -> Vec<String> {
+    let found = c.licenses.iter().filter_map(|choice| {
+        let license = choice.license.as_ref();
+        [
+            license.and_then(|l| l.id.as_deref()),
+            license.and_then(|l| l.name.as_deref()),
+            choice.expression.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .map(str::to_string)
+    });
+    let mut licenses = Vec::new();
+    push_new(&mut licenses, found);
+    licenses
+}
+
 fn component_cpes(c: &Component) -> Vec<String> {
-    let mut cpes: Vec<String> = Vec::new();
     let from_props = c
         .properties
         .iter()
@@ -115,11 +158,15 @@ fn component_cpes(c: &Component) -> Vec<String> {
                 .is_some_and(|n| n.starts_with("syft:cpe23"))
         })
         .filter_map(|p| p.value.clone());
-    for cpe in c.cpe.iter().cloned().chain(from_props) {
-        if !cpe.is_empty() && !cpes.contains(&cpe) {
-            cpes.push(cpe);
-        }
-    }
+    let mut cpes = Vec::new();
+    push_new(
+        &mut cpes,
+        c.cpe
+            .iter()
+            .cloned()
+            .chain(from_props)
+            .filter(|c| !c.is_empty()),
+    );
     cpes
 }
 
@@ -188,6 +235,47 @@ mod tests {
         let s = parse(json).unwrap();
         assert_eq!(s.components.len(), 1);
         assert_eq!(s.components[0].cpes, vec!["cpe:x", "cpe:y"]);
+    }
+
+    fn licenses_of(component: &str) -> Vec<String> {
+        let json = format!(r#"{{"bomFormat":"CycloneDX","components":[{component}]}}"#);
+        parse(json.as_bytes()).unwrap().components[0]
+            .licenses
+            .clone()
+    }
+
+    #[test]
+    fn license_id_then_name_then_expression() {
+        assert_eq!(
+            licenses_of(
+                r#"{"purl":"pkg:npm/a@1","licenses":[
+                    {"license":{"id":"MIT","name":"MIT License"}},
+                    {"license":{"name":" Custom EULA "}},
+                    {"expression":"MIT OR Apache-2.0"}
+                ]}"#
+            ),
+            vec!["MIT", "Custom EULA", "MIT OR Apache-2.0"]
+        );
+    }
+
+    #[test]
+    fn missing_or_blank_licenses_are_empty() {
+        assert!(licenses_of(r#"{"purl":"pkg:npm/a@1"}"#).is_empty());
+        assert!(licenses_of(
+            r#"{"purl":"pkg:npm/a@1","licenses":[{"license":{"id":"  ","name":""}},{"expression":" "},{}]}"#
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn duplicate_purls_merge_licenses() {
+        let json = br#"{"bomFormat":"CycloneDX","components":[
+            {"purl":"pkg:npm/a@1","licenses":[{"license":{"id":"MIT"}},{"license":{"id":"MIT"}}]},
+            {"purl":"pkg:npm/a@1","licenses":[{"license":{"id":"GPL-3.0-only"}},{"license":{"id":"MIT"}}]}
+        ]}"#;
+        let s = parse(json).unwrap();
+        assert_eq!(s.components.len(), 1);
+        assert_eq!(s.components[0].licenses, vec!["MIT", "GPL-3.0-only"]);
     }
 
     #[test]

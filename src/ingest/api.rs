@@ -15,7 +15,7 @@ pub use crate::error::ApiError;
 use crate::ingest::sbom;
 use crate::inventory::store::{
     record_image_failure, replace_components, replace_components_in, store_image_components,
-    upsert_service, InventoryItem,
+    upsert_service, ComponentFacts, InventoryItem,
 };
 use crate::model::Source;
 use crate::purl::name_key;
@@ -190,6 +190,7 @@ pub async fn ingest_sbom_inner(
             direct: name_key(&c.purl).is_ok_and(|k| direct.contains(k.as_str())),
             purl: c.purl,
             cpes: c.cpes,
+            licenses: c.licenses,
             via_image_digest: None,
         })
         .collect();
@@ -320,6 +321,7 @@ pub async fn ingest_cluster_inner(
             .map(|i| InventoryItem {
                 purl: i.purl.clone(),
                 cpes: i.cpes.clone(),
+                licenses: vec![],
                 direct: i.direct,
                 via_image_digest: i.via_image_digest.clone(),
             })
@@ -384,10 +386,14 @@ async fn ingest_image(
         ));
     }
     let parsed = sbom::parse(&body).map_err(|e| ApiError::BadRequest(format!("{e:#}")))?;
-    let components: Vec<(String, Vec<String>)> = parsed
+    let components: Vec<ComponentFacts> = parsed
         .components
         .into_iter()
-        .map(|c| (c.purl, c.cpes))
+        .map(|c| ComponentFacts {
+            purl: c.purl,
+            cpes: c.cpes,
+            licenses: c.licenses,
+        })
         .collect();
     store_image_components(&state.pool, &digest, &q.image_ref, &components).await?;
     Ok(Json(serde_json::json!({

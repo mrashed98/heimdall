@@ -183,6 +183,7 @@ mod tests {
         let item = InventoryItem {
             purl: purl.to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: false,
             via_image_digest: None,
         };

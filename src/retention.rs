@@ -270,6 +270,7 @@ mod tests {
         let item = InventoryItem {
             purl: "pkg:generic/kubernetes@1.30.2".into(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         };
@@ -369,6 +370,7 @@ mod tests {
         let item = InventoryItem {
             purl: "pkg:oci/api?repository_url=ghcr.io/x/api".into(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: Some("sha256:pending".into()),
         };

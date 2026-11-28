@@ -690,6 +690,7 @@ mod tests {
         let item = InventoryItem {
             purl: "pkg:golang/github.com/gin-gonic/gin@1.9.0".to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         };

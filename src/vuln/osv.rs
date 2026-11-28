@@ -956,6 +956,7 @@ mod tests {
         let item = InventoryItem {
             purl: PURL.to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         };
@@ -1052,6 +1053,7 @@ mod tests {
         let item = InventoryItem {
             purl: purl.clone(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         };
@@ -1284,6 +1286,7 @@ mod tests {
         let item = InventoryItem {
             purl: PURL.to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         };

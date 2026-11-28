@@ -784,6 +784,7 @@ async fn digest_flags_carried_oath(pool: PgPool) {
         &[InventoryItem {
             purl: format!("{GIN}@v1.9.2"),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         }],
@@ -870,6 +871,7 @@ async fn digest_lists_declared_since(pool: PgPool) {
         &[InventoryItem {
             purl: "pkg:generic/postgresql@17.2".to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         }],
@@ -953,6 +955,7 @@ async fn matched_gin(pool: &PgPool, severity: &str, fixed: &[&str]) {
     let item = InventoryItem {
         purl: purl.clone(),
         cpes: vec![],
+        licenses: vec![],
         direct: true,
         via_image_digest: None,
     };
@@ -1085,6 +1088,7 @@ async fn late_fix_still_alerts_after_a_flap(pool: PgPool) {
     let item = InventoryItem {
         purl: format!("{GIN}@v1.9.0"),
         cpes: vec![],
+        licenses: vec![],
         direct: true,
         via_image_digest: None,
     };
