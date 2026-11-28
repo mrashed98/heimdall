@@ -54,9 +54,9 @@ jobs:
         with:
           components: rustfmt
       # Formatting; version strings match Cargo.toml; doc links to repo
-      # files exist and no doc promises future work; CI and check.sh run the
-      # same checks; those guards reject every bypass found before
-      # (scripts/selftest.py).
+      # files exist and no doc uses a future-work phrase that
+      # check_docs_claims.py lists; CI and check.sh run the same checks;
+      # those guards reject every bypass found before (scripts/selftest.py).
       # ci-sync reads the workflows as YAML.
       - run: python3 -c "import yaml" || (sudo apt-get update && sudo apt-get install -y python3-yaml)
       - run: scripts/check.sh fmt versions links ci-sync scripts

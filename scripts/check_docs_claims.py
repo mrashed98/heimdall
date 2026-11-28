@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a doc promises future work instead of describing the code.
+"""Fail when a doc promises future work in one of the phrases PROMISE lists.
 
 A line such as "License tracking is planned" stays true until the feature
 ships, then turns false in a file the shipping change never opens (#98).
@@ -9,6 +9,7 @@ which a doc can link to without naming the feature.
 Usage: check_docs_claims.py [file ...]   (default: every .md/.mdx in the repo)
 """
 
+import os
 import pathlib
 import re
 import subprocess
@@ -58,10 +59,19 @@ def docs(args: list[str]):
         yield from (pathlib.Path(a) for a in args)
         return
     # Tracked files only: not other worktrees under .claude/worktrees, nor
-    # node_modules.
-    tracked = subprocess.run(["git", "ls-files", "-z", "--", "*.md", "*.mdx"], cwd=ROOT,
-                             check=True, capture_output=True, text=True).stdout.split("\0")
-    for rel in sorted(filter(None, tracked)):
+    # node_modules. No inherited GIT_* variables: inside a git hook they name
+    # the real repository, not ROOT.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run(["git", "ls-files", "-z", "--", "*.md", "*.mdx"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        found = filter(None, r.stdout.split("\0"))
+    else:
+        # Not a repository: the pre-commit hook's copy of the index, which
+        # holds only tracked files.
+        found = (q.relative_to(ROOT).as_posix() for q in ROOT.rglob("*")
+                 if q.suffix in {".md", ".mdx"} and "node_modules" not in q.parts)
+    for rel in sorted(found):
         if not rel.startswith(SKIP):
             yield ROOT / rel
 

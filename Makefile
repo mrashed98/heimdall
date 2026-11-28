@@ -22,7 +22,7 @@ review:         ## /review-pr on the staged changes, report only (needs the clau
 test:           ## Rust tests against DATABASE_URL
 	scripts/check.sh test
 
-hooks:          ## before every commit: make fast on the staged files, then make review; before a push: a review PASS
+hooks:          ## before every commit: make fast on the staged files, then make review
 	git config core.hooksPath .githooks
 
 list:           ## the check.sh steps

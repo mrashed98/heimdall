@@ -53,11 +53,13 @@ change got, because the bots read what is pushed, not what was reviewed (on
    repo the branch made stale. It must not be an agent that wrote a fix.
 3. Fix what it finds and go back to 1, until a reviewer finds no bug or
    doc-claim. Then run step 1 (repo checks) on HEAD.
-4. Record the verdict for HEAD: `scripts/review-gate.sh record PASS` (or
-   `FAIL`). Push and `gh pr create --body-file` / `gh pr edit --body-file`
-   that file. The push gate (`.githooks/pre-push`) refuses a branch tip with
-   no PASS, so a commit made after this needs this list again. It checks the
-   tree, not the PR description: that one is this list's to review.
+4. Push, then `gh pr create --body-file` / `gh pr edit --body-file` that
+   file, then post the verdict on HEAD: `scripts/review-status.sh PASS` (or
+   `FAIL`). The `review-pr` status is on that commit only, so a commit made
+   after this needs this list again. After a rebase that changed no file,
+   `scripts/review-status.sh carry <reviewed sha>` moves the pass over. The
+   status covers the code, not the PR description: that one is this list's
+   to review.
 
 Write the scope (base, files, intent from commits and PR description) once
 and give the same scope to every step.

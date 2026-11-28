@@ -80,55 +80,59 @@ for name, mutate, says in MUTATIONS:
             failures.append(f"check_ci_sync.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
 
 
-# review-gate.sh: a push needs a /review-pr PASS for the tree of every commit
-# it pushes. Real pushes to a scratch remote, through the installed shim, from
-# a repo whose path has a space.
-SHELL_CASES = [
-    # (name, shell command run in the repo, want exit 0?)
-    ("install writes the shim", 'scripts/review-gate.sh install && grep -q "review-gate shim" "$(git rev-parse --git-common-dir)/hooks/pre-push"', True),
-    ("push of an unreviewed HEAD", "git push -q origin HEAD:refs/heads/a", False),
-    ("record with uncommitted changes", "echo edit >> f; scripts/review-gate.sh record PASS; s=$?; git checkout -q f; exit $s", False),
-    ("record PASS", "scripts/review-gate.sh record PASS", True),
-    ("push of the reviewed HEAD", "git push -q origin HEAD:refs/heads/a", True),
-    ("push of another, unreviewed branch", "git checkout -q -b other && echo o >> f && git commit -qam o && git checkout -q - && git push -q origin other", False),
-    ("push wrapped in sh -c", "sh -c 'git push -q origin other'", False),
-    ("a person's skip variable", "HEIMDALL_SKIP_AI_REVIEW=1 git push -q origin other", True),
-    ("delete push", "git push -q origin --delete other", True),
-    ("commit and push in one command", "echo w >> f && git commit -qam w && git push -q origin HEAD:refs/heads/b", False),
-    ("install leaves a foreign pre-push alone", 'h="$(git rev-parse --git-common-dir)/hooks/pre-push"; printf "#!/bin/sh\\nexit 0\\n" > "$h"; scripts/review-gate.sh install 2>/dev/null; ! grep -q "review-gate shim" "$h"', True),
-    ("install with core.hooksPath set writes no shim", 'h="$(git rev-parse --git-common-dir)/hooks/pre-push"; rm -f "$h"; git config core.hooksPath other-hooks; scripts/review-gate.sh install 2>/dev/null; s=$?; git config --unset core.hooksPath; [ $s = 0 ] && [ ! -e "$h" ]', True),
-]
-# The Claude hook blocks (exit 2) only what would switch the gate off.
-HOOK_CASES = [
-    ('{"tool_input":{"command":"git push --no-verify origin x"}}', 2),
-    ('{"tool_input":{"command":"HEIMDALL_SKIP_AI_REVIEW=1 git push"}}', 2),
-    ('{"tool_input":{"command":"git -c core.hooksPath=/dev/null push"}}', 2),
-    ('{"tool_input":{"command":"git config core.HOOKSPATH x"}}', 2),
-    ('not json, still --no-verify', 2),
-    ('{"tool_input":{"command":"git push -u origin feat/x"}}', 0),
-    ('{"tool_input":{"command":"git status"}}', 0),
+# review-status.sh posts the `review-pr` status on the exact commit reviewed.
+# A stand-in `gh` logs each call. Git runs with an environment built from
+# scratch: inherited GIT_DIR or GIT_INDEX_FILE (set inside git hooks) would
+# point these commands at the real repository.
+FAKE_GH = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$*" in
+  "repo view"*) echo o/r ;;
+  "api repos/o/r/commits/"*) echo "$FAKE_STATE" ;;
+esac
+"""
+STATUS_CASES = [
+    # (name, shell command in the repo, want exit 0?, text the gh log must then hold, or None for no POST)
+    ("HEAD not pushed", "scripts/review-status.sh PASS", False, None),
+    ("PASS on the pushed HEAD", "git push -q origin HEAD:refs/heads/main && scripts/review-status.sh PASS", True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("FAIL", "scripts/review-status.sh FAIL", True, "statuses/{head} -f state=failure -f context=review-pr"),
+    ("uncommitted changes on a pushed HEAD", "echo x >> f; scripts/review-status.sh PASS; s=$?; git checkout -q f; exit $s", False, None),
+    ("carry to a commit with other files", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin HEAD:refs/heads/main && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("no verdict given", "scripts/review-status.sh", False, None),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
-    remote, repo = pathlib.Path(tmp) / "remote.git", pathlib.Path(tmp) / "repo dir"
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-    env.pop("HEIMDALL_SKIP_AI_REVIEW", None)
-    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    for f in ["scripts/review-gate.sh", ".githooks/pre-push"]:
-        (repo / f).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / f, repo / f)
+    tmp = pathlib.Path(tmp)
+    remote, repo, bin_dir, log = tmp / "remote.git", tmp / "repo dir", tmp / "bin", tmp / "gh.log"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "FAKE_STATE"}
+    env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+                "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "GH_LOG": str(log)})
+    git = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=cwd, env=env, check=True, capture_output=True)
+    git("init", "-q", "--bare", str(remote), cwd=tmp)
+    git("init", "-q", "-b", "main", str(repo), cwd=tmp)
+    (repo / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/review-status.sh", repo / "scripts/review-status.sh")
     (repo / "f").write_text("a\n")
-    for cmd in [["git", "add", "-A"], ["git", "commit", "-qm", "init"], ["git", "remote", "add", "origin", str(remote)]]:
-        subprocess.run(cmd, cwd=repo, env=env, check=True, capture_output=True)
-    for name, cmd, want_ok in SHELL_CASES:
+    git("add", "-A")
+    git("commit", "-qm", "init")
+    git("remote", "add", "origin", str(remote))
+    for name, cmd, want_ok, logged in STATUS_CASES:
+        log.write_text("")
         r = subprocess.run(["bash", "-c", cmd], cwd=repo, env=env, capture_output=True, text=True)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout.strip()
+        posts = [line for line in log.read_text().splitlines() if "-X POST" in line]
         if (r.returncode == 0) != want_ok:
-            failures.append(f"review-gate {name}: exit {r.returncode}, want {'0' if want_ok else 'non-zero'}; stderr {r.stderr.strip()!r}")
-    for call, want in HOOK_CASES:
-        r = subprocess.run([str(repo / "scripts/review-gate.sh"), "claude-hook"], cwd=repo, env=env, input=call, capture_output=True, text=True)
-        if r.returncode != want:
-            failures.append(f"review-gate claude-hook {call!r}: exit {r.returncode}, want {want}")
+            failures.append(f"review-status {name}: exit {r.returncode}, want {'0' if want_ok else 'non-zero'}; stderr {r.stderr.strip()!r}")
+        elif logged is None and posts:
+            failures.append(f"review-status {name}: posted a status: {posts}")
+        elif logged is not None and not any(logged.format(head=head) in line for line in posts):
+            failures.append(f"review-status {name}: want a POST with {logged.format(head=head)!r}, got {posts}")
 
 for f in failures:
     print(f)
