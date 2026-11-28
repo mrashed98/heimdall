@@ -15,9 +15,10 @@ every pstack verification step plus `make lint`, and `make check` only when
 Postgres and Docker are up; otherwise run `scripts/check.sh` yourself for the
 full CI check. The pre-commit hook runs it report-only on the staged changes
 (`scripts/review-pr.sh`; skip one commit with `HEIMDALL_SKIP_AI_REVIEW=1`).
-`/review-pr` posts its verdict as the `review-pr` commit status on the exact
-commit it reviewed (`scripts/review-status.sh`), so a commit pushed after the
-review has no status until it is reviewed too.
+In fix mode `/review-pr` posts its verdict as the `review-pr` commit status
+on the exact commit it reviewed (`scripts/review-status.sh`), so a commit
+pushed after the review has no status until it gets its own. The status says
+a verdict was posted for that commit; nothing proves a review ran.
 
 Judge a check by its exit status. Piping it through `grep`/`tail` replaces
 that status with grep's, which has passed a failing test and a failing

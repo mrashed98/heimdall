@@ -19,9 +19,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Changelogs record the past, including what was then planned; superpowers
 # holds frozen plans.
 SKIP = ("CHANGELOG.md", "docs/site/src/content/docs/project/changelog.md", "docs/superpowers/")
+# A space matches any run of whitespace, so a phrase wrapped across lines counts.
 PROMISE = re.compile(
-    r"\b(?:is|are|was|were) planned\b|\bplanned for\b|\bcoming soon\b|\bwill be (?:added|supported)\b"
-    r"|\bin a (?:future|later) (?:release|version)\b|\bon the roadmap\b",
+    (r"\b(?:is|are|was|were) planned\b|\bplanned for\b|\bcoming soon\b|\bwill be (?:added|supported)\b"
+     r"|\bin a (?:future|later) (?:release|version)\b|\bon the roadmap\b").replace(" ", r"\s+"),
     re.I,
 )
 FIX = "say what Heimdall does today, and link planned work to the backlog (https://github.com/mrashed98/heimdall/issues) without naming it"
@@ -29,6 +30,7 @@ FIX = "say what Heimdall does today, and link planned work to the backlog (https
 # Each form the check claims to catch, and text it must let through.
 BAD = [
     "License tracking and policies are planned.",
+    "License tracking and policies are\n  planned.",
     "SPDX export is planned.",
     "VEX was planned.",
     "Both were planned.",
@@ -79,9 +81,14 @@ def docs(args: list[str]):
 def main() -> None:
     bad = selftest()
     for path in docs(sys.argv[1:]):
-        for n, line in enumerate(path.read_text().splitlines(), 1):
-            if m := PROMISE.search(line):
-                bad.append(f"{path}:{n}: promises future work ({m.group(0)!r}); {FIX}")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            bad.append(f"{path}: is not UTF-8")
+            continue
+        for m in PROMISE.finditer(text):
+            n = text.count("\n", 0, m.start()) + 1
+            bad.append(f"{path}:{n}: promises future work ({' '.join(m.group(0).split())!r}); {FIX}")
     for b in bad:
         print(b)
     sys.exit(1 if bad else 0)

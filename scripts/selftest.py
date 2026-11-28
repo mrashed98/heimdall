@@ -88,7 +88,8 @@ FAKE_GH = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$*" in
   "repo view"*) echo o/r ;;
-  "api repos/o/r/commits/"*) echo "$FAKE_STATE" ;;
+  "api repos/o/r/commits/"*)  # the real response shape, another context first
+    printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s"}]}' "$FAKE_STATE" | jq -r "$4" ;;
 esac
 """
 STATUS_CASES = [
@@ -100,7 +101,7 @@ STATUS_CASES = [
     ("carry to a commit with other files", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin HEAD:refs/heads/main && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
-    ("no verdict given", "scripts/review-status.sh", False, None),
+    ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
