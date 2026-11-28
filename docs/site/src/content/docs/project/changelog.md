@@ -11,6 +11,15 @@ binaries, checksums, container image tags and the Helm chart of each version.
 
 ## Unreleased
 
+- **Licenses.** Heimdall keeps the licenses each component's SBOM declares
+  (SPDX id, else name, else the whole expression). The service Components
+  tab and Find a component show them, or "unknown" when an SBOM gave none,
+  and the new Licenses page counts the components and services under each
+  license and lists the components under one. In the API: `licenses` on
+  component rows, `GET /api/v1/components?license=`, and
+  `GET /api/v1/licenses`. See the
+  [HTTP API](/heimdall/reference/http-api/#get-apiv1licenses).
+
 ## 0.5.0
 
 - **Trends.** Heimdall records the open findings per severity each day, per
