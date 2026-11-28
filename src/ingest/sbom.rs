@@ -7,8 +7,6 @@ use serde::Deserialize;
 pub struct SbomComponent {
     pub purl: String,
     pub cpes: Vec<String>,
-    /// One entry per CycloneDX license: SPDX id, else name, else the whole
-    /// expression. Empty means unknown.
     pub licenses: Vec<String>,
 }
 
@@ -48,7 +46,9 @@ struct Component {
     cpe: Option<String>,
     #[serde(default)]
     properties: Vec<Property>,
-    #[serde(default)]
+    /// Display data only: entries that don't fit the CycloneDX shape are
+    /// dropped instead of rejecting the SBOM, which would stop its inventory.
+    #[serde(default, deserialize_with = "lenient_licenses")]
     licenses: Vec<LicenseChoice>,
     #[serde(default)]
     components: Vec<Component>,
@@ -64,6 +64,18 @@ struct LicenseChoice {
 struct License {
     id: Option<String>,
     name: Option<String>,
+}
+
+fn lenient_licenses<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<LicenseChoice>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(entries) => entries
+            .into_iter()
+            .filter_map(|e| serde_json::from_value(e).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -120,7 +132,6 @@ fn collect(list: &[Component], out: &mut Vec<SbomComponent>, skipped: &mut usize
     }
 }
 
-/// Appends each item not already present, keeping first-seen order.
 fn push_new(into: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
     for item in items {
         if !into.contains(&item) {
@@ -140,7 +151,8 @@ fn component_licenses(c: &Component) -> Vec<String> {
         .into_iter()
         .flatten()
         .map(str::trim)
-        .find(|v| !v.is_empty())
+        // Postgres text cannot hold NUL.
+        .find(|v| !v.is_empty() && !v.contains('\0'))
         .map(str::to_string)
     });
     let mut licenses = Vec::new();
@@ -265,6 +277,24 @@ mod tests {
             r#"{"purl":"pkg:npm/a@1","licenses":[{"license":{"id":"  ","name":""}},{"expression":" "},{}]}"#
         )
         .is_empty());
+    }
+
+    #[test]
+    fn malformed_licenses_are_dropped_not_fatal() {
+        for licenses in [
+            r#"null"#,
+            r#""MIT""#,
+            r#"["MIT"]"#,
+            r#"[{"license":{"id":5}}]"#,
+            r#"[{"license":{"id":"MI\u0000T"}}]"#,
+        ] {
+            let json = format!(
+                r#"{{"bomFormat":"CycloneDX","components":[{{"purl":"pkg:npm/a@1","licenses":{licenses}}},{{"purl":"pkg:npm/b@1","licenses":[{{"license":{{"id":"MIT"}}}}]}}]}}"#
+            );
+            let s = parse(json.as_bytes()).unwrap_or_else(|e| panic!("{licenses}: {e:#}"));
+            assert!(s.components[0].licenses.is_empty(), "{licenses}");
+            assert_eq!(s.components[1].licenses, ["MIT"], "{licenses}");
+        }
     }
 
     #[test]
