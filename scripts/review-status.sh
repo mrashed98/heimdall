@@ -68,7 +68,12 @@ post_pass() { # sha description
   local body
   body="$(body_hash)"
   post "$1" success "$2; PR body $body"
-  if [[ "$(body_hash 2>/dev/null)" != "$body" ]]; then
+  local now
+  if ! now="$(body_hash)"; then
+    post "$1" pending "could not re-read the PR description; run /review-pr"
+    die "could not re-read the PR description after posting; it is pending again"
+  fi
+  if [[ "$now" != "$body" ]]; then
     post "$1" pending "PR description changed while posting; run /review-pr"
     die "the PR description changed while the pass was posted; it is pending again"
   fi

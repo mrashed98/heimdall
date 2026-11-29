@@ -191,6 +191,26 @@ with tempfile.TemporaryDirectory() as tmp:
         elif logged is not None and not any(logged.format(head=head, body=env["BODY_HASH"]) in line for line in posts):
             failures.append(f"review-status {name}: want a POST with {logged.format(head=head, body=env['BODY_HASH'])!r}, got {posts}")
 
+# pr-body-hash.sh leaves out only cubic's complete marked block.
+START = "<!-- This is an auto-generated description by cubic. -->"
+END = "<!-- End of auto-generated description by cubic. -->"
+HASH_CASES = [
+    # (name, description, the description it must hash like)
+    ("cubic's block", f"the PR body\n\n{START}\nsummary\n{END}\n", "the PR body"),
+    ("cubic's block with CRLF", f"the PR body\r\n\r\n{START}\r\nsummary\r\n{END}\r\n", "the PR body"),
+    ("text after cubic's block", f"the PR body\n{START}\nsummary\n{END}\nadded later\n", "the PR body\nadded later"),
+    ("a start marker with no end", f"the PR body\n{START}\nhidden\n", f"the PR body\n{START}\nhidden"),
+    ("another bot's markers", "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx\n",
+     "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx"),
+    ("a marker inside a line", f"the PR body\nsee {START}\nx\n{END}\n", f"the PR body\nsee {START}\nx\n{END}"),
+]
+hash_of = lambda s: subprocess.run([str(ROOT / "scripts/pr-body-hash.sh")], input=s, capture_output=True, text=True).stdout.strip()
+# The expected side is plain git, so a broken script can't break both sides.
+raw_hash = lambda s: subprocess.run(["git", "hash-object", "--stdin"], input=s, capture_output=True, text=True).stdout[:12]
+for name, body, like in HASH_CASES:
+    if hash_of(body) != raw_hash(like):
+        failures.append(f"pr-body-hash.sh on {name}: the hash differs from that of {like!r}")
+
 # check_docs_claims.py reads tracked docs and new ones git does not ignore.
 with tempfile.TemporaryDirectory() as tmp:
     repo = pathlib.Path(tmp)

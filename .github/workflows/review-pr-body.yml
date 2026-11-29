@@ -1,6 +1,6 @@
 name: review-pr-body
 # A `review-pr` success covers one PR description: scripts/review-status.sh
-# writes its hash (scripts/pr-body-hash.sh, which leaves out a bot's marked
+# writes its hash (scripts/pr-body-hash.sh, which leaves out cubic's marked
 # summary block) into the status. An edit that changes the description to
 # anything else sets the status back to pending, so the new text needs a
 # review before require-checks lets the PR merge.

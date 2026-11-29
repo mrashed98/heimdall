@@ -20,7 +20,7 @@ on the exact commit it reviewed (`scripts/review-status.sh`), so a commit
 pushed after the review has no status until it gets its own. The one
 exception is `review-status.sh carry`: it posts the pass on a rebased commit
 whose own patch against `main` is unchanged. A success names the hash
-of the reviewed PR description (without a bot's marked summary block,
+of the reviewed PR description (without cubic's marked summary block,
 `scripts/pr-body-hash.sh`) and is posted only while GitHub shows that
 description; on a same-repo PR, editing it afterwards withdraws the success
 (`.github/workflows/review-pr-body.yml`). The status says a verdict was
