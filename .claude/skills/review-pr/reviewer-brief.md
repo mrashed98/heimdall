@@ -48,7 +48,9 @@ fails.
 records approval (a status, a file, a flag): what can change after it is
 recorded (a commit, a rebase, the PR description), and what withdraws it
 then? Also what can change before it is recorded: does it record what was
-reviewed, or whatever is current when it is posted (#99)?
+reviewed, or whatever is current when it is posted (#99)? Count bots as
+editors: cubic rewrites every new PR's description seconds after it opens
+(#99), and an edit can land between reading a value and posting the verdict.
 
 **A test that passes when its behavior breaks.** Mutate each check the
 change adds and confirm a test fails. A self-test case that cannot tell the

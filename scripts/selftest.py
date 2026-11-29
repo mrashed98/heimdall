@@ -89,8 +89,12 @@ echo "$*" >> "$GH_LOG"
 case "$*" in
   "repo view --json defaultBranchRef"*) echo main ;;
   "repo view"*) echo o/r ;;
-  "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1; echo "${FAKE_LIVE_BODY:-the PR body}" ;;
+  "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1
+    # FAKE_EDIT_AFTER_POST: the description is edited once a status is posted.
+    if [ -n "$FAKE_EDIT_AFTER_POST" ] && grep -q -- "-X POST" "$GH_LOG"; then echo edited; exit 0; fi
+    printf '%b\n' "${FAKE_LIVE_BODY:-the PR body}" ;;
   "api repos/o/r/commits/"*)  # the real response shape, another context first
+    if [ "$FAKE_STATE" = absent ]; then printf '{"statuses":[{"context":"ci","state":"success"}]}' | jq -r "$4"; exit 0; fi
     printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s","description":"passed; PR body %s"}]}' "$FAKE_STATE" "${FAKE_OLD_HASH:-$BODY_HASH}" | jq -r "$4" ;;
 esac
 """
@@ -138,6 +142,13 @@ STATUS_CASES = [
      "git config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main && git update-ref -d refs/remotes/origin/feat"
      " && scripts/review-status.sh PASS; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
      True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("PASS ignores a bot's marked summary in the description",
+     "FAKE_LIVE_BODY='the PR body\\n\\n<!-- This is an auto-generated description by cubic. -->\\nsummary\\n<!-- End of auto-generated description by cubic. -->'"
+     " scripts/review-status.sh PASS", True, "PR body {body}"),
+    ("PASS when the description is edited while posting",
+     "FAKE_EDIT_AFTER_POST=1 scripts/review-status.sh PASS", False, "-f state=pending -f context=review-pr"),
+    ("carry from a commit with no review-pr status says none",
+     "FAKE_STATE=absent scripts/review-status.sh carry HEAD~1 2>&1 | grep -q \"it has 'none'\"", True, None),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass that covered another description", "FAKE_STATE=success FAKE_OLD_HASH=000000000000 scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files, names the PR body", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "PR body {body}"),
@@ -158,7 +169,8 @@ with tempfile.TemporaryDirectory() as tmp:
     git("init", "-q", "--bare", str(remote), cwd=tmp)
     git("init", "-q", "-b", "main", str(repo), cwd=tmp)
     (repo / "scripts").mkdir()
-    shutil.copy2(ROOT / "scripts/review-status.sh", repo / "scripts/review-status.sh")
+    for script in ["review-status.sh", "pr-body-hash.sh"]:
+        shutil.copy2(ROOT / "scripts" / script, repo / "scripts" / script)
     (repo / "f").write_text("a\n")
     git("add", "-A")
     git("commit", "-qm", "init")
@@ -178,6 +190,27 @@ with tempfile.TemporaryDirectory() as tmp:
             failures.append(f"review-status {name}: posted a status: {posts}")
         elif logged is not None and not any(logged.format(head=head, body=env["BODY_HASH"]) in line for line in posts):
             failures.append(f"review-status {name}: want a POST with {logged.format(head=head, body=env['BODY_HASH'])!r}, got {posts}")
+
+# check_docs_claims.py reads tracked docs and new ones git does not ignore.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = pathlib.Path(tmp)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    (repo / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/check_docs_claims.py", repo / "scripts/check_docs_claims.py")
+    (repo / "ok.md").write_text("Heimdall tracks licenses.\n")
+    (repo / ".gitignore").write_text("ignored/\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    (repo / "ignored").mkdir()
+    (repo / "ignored/old.md").write_text("Foo is planned.\n")
+    for name, setup, want in [("an ignored doc", None, 0), ("a new unstaged doc", "new.md", 1)]:
+        if setup:
+            (repo / setup).write_text("Foo is planned.\n")
+        r = subprocess.run([sys.executable, str(repo / "scripts/check_docs_claims.py")], cwd=repo, env=env,
+                           capture_output=True, text=True)
+        if r.returncode != want:
+            failures.append(f"check_docs_claims.py on {name}: exit {r.returncode}, want {want}; {r.stdout.strip()!r}")
 
 for f in failures:
     print(f)

@@ -44,7 +44,7 @@ git ls-remote --exit-code -q origin "refs/heads/$branch" >/dev/null ||
 git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
 git merge-base --is-ancestor "$head" "origin/$branch" ||
   die "$(short "$head") is not on origin/$branch; push it first (GitHub can only mark a commit it has)"
-hash_of() { printf '%s' "$1" | git hash-object --stdin | cut -c1-12; }
+hash_of() { printf '%s' "$1" | scripts/pr-body-hash.sh; }
 # The live PR description's hash, as the workflow computes it, refused unless
 # it is the description that was reviewed.
 body_hash() {
@@ -60,11 +60,22 @@ body_hash() {
 # "state description" of $CONTEXT on a commit.
 status_of() {
   gh api "repos/$(repo)/commits/$1/status?per_page=100" \
-    --jq "[.statuses[] | select(.context == \"$CONTEXT\")][0] | \"\\(.state) \\(.description)\""
+    --jq "([.statuses[] | select(.context == \"$CONTEXT\")][0] // {state: \"none\", description: \"\"}) | \"\\(.state) \\(.description)\""
+}
+# Post a success naming the reviewed description, then read the description
+# again: an edit that landed while posting is not covered, so withdraw it.
+post_pass() { # sha description
+  local body
+  body="$(body_hash)"
+  post "$1" success "$2; PR body $body"
+  if [[ "$(body_hash 2>/dev/null)" != "$body" ]]; then
+    post "$1" pending "PR description changed while posting; run /review-pr"
+    die "the PR description changed while the pass was posted; it is pending again"
+  fi
 }
 
 case "$1" in
-  PASS) body="$(body_hash)"; post "$head" success "/review-pr passed this commit; PR body $body" ;;
+  PASS) post_pass "$head" "/review-pr passed this commit" ;;
   FAIL) post "$head" failure "/review-pr found bugs or doc claims in this commit" ;;
   carry)
     old="$(git rev-parse --verify -q "$2^{commit}")" || die "no commit '$2'"
@@ -88,6 +99,6 @@ case "$1" in
     [[ "$was" == success* ]] || die "$(short "$old") has no $CONTEXT success (it has '${was%% *}')"
     [[ "$was" == *"PR body $body" ]] ||
       die "$(short "$old")'s pass covered another PR description; review the current one"
-    post "$head" success "same change as $(short "$old"), which /review-pr passed; PR body $body"
+    post_pass "$head" "same change as $(short "$old"), which /review-pr passed"
     ;;
 esac

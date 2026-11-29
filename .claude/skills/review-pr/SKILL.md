@@ -65,8 +65,9 @@ Before the first fix, note the reviewed head: the sha steps 1 to 9 ran on
    carry <reviewed sha>` moves the pass over. It refuses when `main` edited
    lines within 3 of the branch's changes, or a conflict was resolved by
    hand; then this list runs again. A success names the hash of the PR
-   description, and the script posts it only while GitHub shows the
-   reviewed `pr-body.md`. Editing the description afterwards sets the
+   description (`scripts/pr-body-hash.sh`, which leaves out a bot's marked
+   summary such as cubic's), and the script posts it only while GitHub
+   shows the reviewed `pr-body.md`. Editing the description afterwards sets the
    status back to pending (`.github/workflows/review-pr-body.yml`), so post
    the verdict after the last `gh pr edit`.
 

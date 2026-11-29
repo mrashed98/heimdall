@@ -1,6 +1,7 @@
 name: review-pr-body
 # A `review-pr` success covers one PR description: scripts/review-status.sh
-# writes its hash into the status. An edit that changes the description to
+# writes its hash (scripts/pr-body-hash.sh, which leaves out a bot's marked
+# summary block) into the status. An edit that changes the description to
 # anything else sets the status back to pending, so the new text needs a
 # review before require-checks lets the PR merge.
 on:
@@ -8,6 +9,7 @@ on:
     types: [edited]
 
 permissions:
+  contents: read
   statuses: write
 
 # One run per PR at a time, in order: a run for an older edit can't land
@@ -20,13 +22,16 @@ jobs:
     if: github.event.changes.body && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/pr-body-hash.sh
+          sparse-checkout-cone-mode: false
       - env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          body="$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")"
-          hash="$(printf '%s' "$body" | git hash-object --stdin | cut -c1-12)"
+          hash="$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | scripts/pr-body-hash.sh)"
           now="$(gh api "repos/$REPO/commits/$SHA/status?per_page=100" --jq '[.statuses[] | select(.context == "review-pr")][0] | "\(.state) \(.description)"')"
           case "$now" in
             "success "*"PR body $hash") echo "review-pr covers this description" ;;
