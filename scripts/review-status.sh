@@ -45,17 +45,24 @@ git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
 git merge-base --is-ancestor "$head" "origin/$branch" ||
   die "$(short "$head") is not on origin/$branch; push it first (GitHub can only mark a commit it has)"
 hash_of() { printf '%s' "$1" | scripts/pr-body-hash.sh; }
-# The live PR description's hash, as the workflow computes it, refused unless
-# it is the description that was reviewed.
+# The live PR description's hash, as the workflow computes it. Fails only
+# when it can't be read.
+live_hash() {
+  local live
+  live="$(gh pr view "$branch" --json body --jq '.body // ""')" ||
+    die "could not read the pull request for $branch (none open, or gh failed)"
+  hash_of "$live"
+}
+# live_hash, refused unless it is the description that was reviewed.
 body_hash() {
   local live reviewed file
   file="$(git rev-parse --git-dir)/review-pr/pr-body.md"
   [[ -f "$file" ]] || die "no reviewed PR description at $file; /review-pr fix mode writes it"
-  live="$(gh pr view "$branch" --json body --jq '.body // ""')" || die "no pull request for $branch; open it first"
-  reviewed="$(cat "$file")"
-  [[ "$(hash_of "$live")" == "$(hash_of "$reviewed")" ]] ||
+  live="$(live_hash)"
+  reviewed="$(hash_of "$(cat "$file")")"
+  [[ "$live" == "$reviewed" ]] ||
     die "the PR description on GitHub is not the reviewed one ($file); gh pr edit --body-file it, or review the new text"
-  hash_of "$live"
+  echo "$live"
 }
 # "state description" of $CONTEXT on a commit.
 status_of() {
@@ -69,7 +76,7 @@ post_pass() { # sha description
   body="$(body_hash)"
   post "$1" success "$2; PR body $body"
   local now
-  if ! now="$(body_hash)"; then
+  if ! now="$(live_hash)"; then
     post "$1" pending "could not re-read the PR description; run /review-pr"
     die "could not re-read the PR description after posting; it is pending again"
   fi

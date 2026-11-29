@@ -92,6 +92,7 @@ case "$*" in
   "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1
     # FAKE_EDIT_AFTER_POST: the description is edited once a status is posted.
     if [ -n "$FAKE_EDIT_AFTER_POST" ] && grep -q -- "-X POST" "$GH_LOG"; then echo edited; exit 0; fi
+    if [ -n "$FAKE_FAIL_AFTER_POST" ] && grep -q -- "-X POST" "$GH_LOG"; then exit 1; fi
     printf '%b\n' "${FAKE_LIVE_BODY:-the PR body}" ;;
   "api repos/o/r/commits/"*)  # the real response shape, another context first
     if [ "$FAKE_STATE" = absent ]; then printf '{"statuses":[{"context":"ci","state":"success"}]}' | jq -r "$4"; exit 0; fi
@@ -146,7 +147,9 @@ STATUS_CASES = [
      "FAKE_LIVE_BODY='the PR body\\n\\n<!-- This is an auto-generated description by cubic. -->\\nsummary\\n<!-- End of auto-generated description by cubic. -->'"
      " scripts/review-status.sh PASS", True, "PR body {body}"),
     ("PASS when the description is edited while posting",
-     "FAKE_EDIT_AFTER_POST=1 scripts/review-status.sh PASS", False, "-f state=pending -f context=review-pr"),
+     "FAKE_EDIT_AFTER_POST=1 scripts/review-status.sh PASS", False, "description=PR description changed while posting"),
+    ("PASS when the description can't be re-read after posting",
+     "FAKE_FAIL_AFTER_POST=1 scripts/review-status.sh PASS", False, "description=could not re-read the PR description"),
     ("carry from a commit with no review-pr status says none",
      "FAKE_STATE=absent scripts/review-status.sh carry HEAD~1 2>&1 | grep -q \"it has 'none'\"", True, None),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
@@ -200,8 +203,16 @@ HASH_CASES = [
     ("cubic's block with CRLF", f"the PR body\r\n\r\n{START}\r\nsummary\r\n{END}\r\n", "the PR body"),
     ("text after cubic's block", f"the PR body\n{START}\nsummary\n{END}\nadded later\n", "the PR body\nadded later"),
     ("a start marker with no end", f"the PR body\n{START}\nhidden\n", f"the PR body\n{START}\nhidden"),
-    ("another bot's markers", "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx\n",
-     "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx"),
+    ("another bot's markers", "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx\n"
+                              "<!-- End of auto-generated description by mallory. -->\n",
+     "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx\n"
+     "<!-- End of auto-generated description by mallory. -->"),
+    ("another bot's start marker before cubic's end marker",
+     "A\n<!-- This is an auto-generated description by mallory. -->\nhidden\n" + END + "\n",
+     "A\n<!-- This is an auto-generated description by mallory. -->\nhidden\n" + END),
+    ("cubic's block holding another bot's end marker",
+     f"A\n{START}\nx\n<!-- End of auto-generated description by mallory. -->\nvisible\n{END}\n", "A"),
+    ("two start markers and no end", f"A\n{START}\nsecret\n{START}\ny\n", f"A\n{START}\nsecret\n{START}\ny"),
     ("a marker inside a line", f"the PR body\nsee {START}\nx\n{END}\n", f"the PR body\nsee {START}\nx\n{END}"),
 ]
 hash_of = lambda s: subprocess.run([str(ROOT / "scripts/pr-body-hash.sh")], input=s, capture_output=True, text=True).stdout.strip()
