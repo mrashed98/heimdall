@@ -101,10 +101,14 @@ esac
 """
 STATUS_CASES = [
     # (name, shell command in the repo, want exit 0?, text the gh log must then hold, or None for no POST)
-    ("HEAD not pushed", "scripts/review-status.sh PASS", False, None),
+    ("HEAD not pushed says so", "scripts/review-status.sh PASS 2>&1 | grep -q 'no branch main on origin'", True, None),
     ("PASS on the pushed HEAD", "git push -q origin HEAD:refs/heads/main && scripts/review-status.sh PASS", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("PASS names the PR body it covers", "scripts/review-status.sh PASS", True, "PR body d6d3b25c73bf"),
-    ("PASS with no pull request open", "FAKE_NO_PR=1 scripts/review-status.sh PASS", False, None),
+    ("PASS with no pull request open says only that",
+     "out=$(FAKE_NO_PR=1 scripts/review-status.sh PASS 2>&1); s=$?; echo \"$out\" | grep -qF 'could not read the pull request for main (none open, or gh failed)'"
+     " && ! echo \"$out\" | grep -q 'not the reviewed one' && [ $s != 0 ]", True, None),
+    ("PASS on a commit ahead of the pushed branch",
+     "git commit -q --allow-empty -m ahead && scripts/review-status.sh PASS; s=$?; git reset -q --hard HEAD~1; [ $s != 0 ]", True, None),
     ("PASS on a detached HEAD says so", "git checkout -q --detach && scripts/review-status.sh PASS 2>&1 | grep -q detached; s=$?; git checkout -q -; exit $s", True, None),
     ("PASS when GitHub's description is not the reviewed one", "FAKE_LIVE_BODY=edited scripts/review-status.sh PASS", False, None),
     ("PASS with no reviewed description says so", "mv .git/review-pr/pr-body.md x; scripts/review-status.sh PASS 2>&1 | grep -q 'no reviewed PR description'; s=$?; mv x .git/review-pr/pr-body.md; exit $s", True, None),

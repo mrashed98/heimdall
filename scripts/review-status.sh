@@ -58,7 +58,7 @@ body_hash() {
   local live reviewed file
   file="$(git rev-parse --git-dir)/review-pr/pr-body.md"
   [[ -f "$file" ]] || die "no reviewed PR description at $file; /review-pr fix mode writes it"
-  live="$(live_hash)"
+  live="$(live_hash)" || exit 1
   reviewed="$(hash_of "$(cat "$file")")"
   [[ "$live" == "$reviewed" ]] ||
     die "the PR description on GitHub is not the reviewed one ($file); gh pr edit --body-file it, or review the new text"
