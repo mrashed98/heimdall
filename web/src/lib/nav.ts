@@ -1,8 +1,8 @@
 export type Route =
-  | { page: 'overview' | 'findings' | 'inventory' | 'releases' | 'oaths' | 'settings' | 'notfound' }
+  | { page: 'overview' | 'findings' | 'inventory' | 'licenses' | 'releases' | 'oaths' | 'settings' | 'notfound' }
   | { page: 'finding' | 'service'; id: number };
 
-const fixed: Record<string, Route['page']> = { '/': 'overview', '/findings': 'findings', '/services': 'inventory', '/releases': 'releases', '/oaths': 'oaths' };
+const fixed: Record<string, Route['page']> = { '/': 'overview', '/findings': 'findings', '/services': 'inventory', '/licenses': 'licenses', '/releases': 'releases', '/oaths': 'oaths' };
 
 /** The page for a URL path. Settings (/access) is admin-only. */
 export function route(path: string, admin: boolean): Route {

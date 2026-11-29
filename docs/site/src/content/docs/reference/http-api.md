@@ -50,6 +50,7 @@ Errors come back as a status code and a JSON body, `{"error": "message"}`:
 | `GET /api/v1/trends` | read | Open findings per day, per realm. |
 | `GET /api/v1/services/{id}/trend` | read | Open findings per day for one service. |
 | `GET /api/v1/components` | read | Find where a component runs. |
+| `GET /api/v1/licenses` | read | Licenses with their component and service counts. |
 | `GET /api/v1/releases` | read | Recorded releases. |
 | `POST /api/v1/ingest/sbom` | ingest | Upload an SBOM. |
 | `POST /api/v1/ingest/cluster` | ingest | Upload a cluster inventory. |
@@ -161,10 +162,19 @@ Scope `read`. `404` if the service does not exist. Rows:
 ```json
 {
   "id": 7, "purl": "pkg:npm/lodash@4.17.11", "name_key": "pkg:npm/lodash",
-  "ecosystem": "npm", "version": "4.17.11", "source": "git",
-  "direct": true, "via_image_digest": null
+  "ecosystem": "npm", "version": "4.17.11", "licenses": ["MIT"],
+  "source": "git", "direct": true, "via_image_digest": null
 }
 ```
+
+`licenses` holds the distinct licenses the last SBOM to list any gave the
+component, one per CycloneDX license: its SPDX `id`, else its `name`, else the
+whole `expression` (for example `"MIT OR Apache-2.0"`). It is `[]` when no SBOM
+gave one (the console shows "unknown"). An SBOM upload with licenses replaces
+the stored list; a source without license data, such as the cluster scanner,
+leaves it as it is. A license entry that doesn't fit CycloneDX's shape, or has
+a NUL in its id, name or expression, is skipped. A component is one package
+URL across every realm, so its licenses are the same in each.
 
 ### `GET /api/v1/trends`
 
@@ -196,32 +206,59 @@ caller cannot read its realm; a realm not in the config is a `400`.
 
 ### `GET /api/v1/components`
 
-Scope `read`. Finds every component whose package URL contains a text, with the
-services and images that carry it, for example every service on a
+Scope `read`. Finds every component whose package URL contains a text, or that
+has a given license, with the services and images that carry it, for example every service on a
 `log4j-core` older than 2.17. A service carries a component when the component
 is in its own inventory (any source) or inside an image it runs.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `search` | required | Text the package URL contains, at least 2 characters, case-insensitive. `%` and `_` match themselves. |
+| `search` | required without `license` | Text the package URL contains, at least 2 characters, case-insensitive. `%` and `_` match themselves. |
+| `license` | none | Only components with this license in `licenses`, matched exactly (an expression is one license: `MIT OR Apache-2.0`). `unknown` also matches components with no license. With `license`, `search` can be left out; when both are given, a component must match both. |
 | `version_lt` | none | Only versions below this one, compared as the matcher compares that package's versions: dpkg order for Debian and Ubuntu packages, semver for Go and npm, otherwise semver with dpkg order as the fallback. So `2.9.1` is below `2.17`. A version that cannot be compared is left out. |
 | `realms` | the caller's realms | Comma-separated realms to search. A realm not in the config is a `400`; realms the caller cannot read are ignored. |
 | `limit`, `offset` | `500`, `0` | Paging; `limit` is at most 5000. |
 
 Only components that a service in those realms carries are returned, and
 `services` and `images` list only what is in them. Rows are ordered by package
-name, then version as text. A search matching more than 10,000 components is a
-`400`: narrow the text. Rows:
+name, then version as text. With `version_lt`, a search matching more than
+10,000 components is a `400`: narrow the search. Also a `400`: a request with
+neither `search` nor `license` (either one alone is enough; a blank one counts
+as not given), a `search` shorter than 2 characters, or a NUL in either. Rows:
 
 ```json
 {
   "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.9.1",
   "name_key": "pkg:maven/org.apache.logging.log4j/log4j-core",
-  "ecosystem": "maven", "version": "2.9.1",
+  "ecosystem": "maven", "version": "2.9.1", "licenses": ["Apache-2.0"],
   "services": [{"id": 12, "name": "checkout", "realm": "prod"}],
   "images": ["ghcr.io/acme/checkout:4.2"]
 }
 ```
+
+`licenses` is as in
+[`GET /api/v1/services/{id}/components`](#get-apiv1servicesidcomponents).
+
+### `GET /api/v1/licenses`
+
+Scope `read`. Every license on the components the realms carry (in a service's
+own inventory, any source, or inside an image it runs), with how many distinct
+components have it and how many distinct services carry those components. A
+component with no license counts under `unknown`, and so does one whose SBOM
+gives its license as `unknown`. A component with two licenses counts under
+each. Rows are ordered by `components`, most first, then by license.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `realms` | the caller's realms | Comma-separated realms. A realm not in the config is a `400`; realms the caller cannot read are ignored. |
+| `limit`, `offset` | `500`, `0` | Paging; `limit` is at most 5000. |
+
+```json
+{"license": "MIT", "components": 412, "services": 37}
+```
+
+To list the components under a license, pass it to
+[`GET /api/v1/components`](#get-apiv1components) as `license`.
 
 ### `GET /api/v1/releases`
 

@@ -8,6 +8,7 @@ describe('route', () => {
     expect(route('/findings/42', false)).toEqual({ page: 'finding', id: 42 });
     expect(route('/services', false)).toEqual({ page: 'inventory' });
     expect(route('/services/7', false)).toEqual({ page: 'service', id: 7 });
+    expect(route('/licenses', false)).toEqual({ page: 'licenses' });
     expect(route('/releases', false)).toEqual({ page: 'releases' });
     expect(route('/oaths', false)).toEqual({ page: 'oaths' });
     expect(route('/access', true)).toEqual({ page: 'settings' });

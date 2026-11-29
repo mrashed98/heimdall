@@ -470,6 +470,7 @@ mod tests {
         InventoryItem {
             purl: purl.to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct,
             via_image_digest: None,
         }

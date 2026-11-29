@@ -15,8 +15,17 @@ use crate::purl::name_key;
 pub struct InventoryItem {
     pub purl: String,
     pub cpes: Vec<String>,
+    /// Empty when the source carries no license data; see `upsert_component`.
+    pub licenses: Vec<String>,
     pub direct: bool,
     pub via_image_digest: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct ComponentFacts {
+    pub purl: String,
+    pub cpes: Vec<String>,
+    pub licenses: Vec<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -57,20 +66,25 @@ pub async fn upsert_service(
 }
 
 /// Insert a component by purl, unioning any new CPEs into the stored ones.
+/// A non-empty license list replaces the stored one; an empty one keeps it,
+/// so a source without license data never erases what an SBOM recorded.
 async fn upsert_component(
     conn: &mut PgConnection,
     purl: &str,
     cpes: &[String],
+    licenses: &[String],
 ) -> anyhow::Result<i64> {
     let key = name_key(purl)?;
     let parsed = PackageUrl::from_str(purl).with_context(|| format!("invalid purl {purl}"))?;
     let ecosystem = parsed.ty().to_string();
     let version = parsed.version().unwrap_or("").to_string();
     let (id,): (i64,) = sqlx::query_as(
-        "INSERT INTO components (purl, name_key, ecosystem, version, cpes) \
-         VALUES ($1, $2, $3, $4, $5) \
+        "INSERT INTO components (purl, name_key, ecosystem, version, cpes, licenses) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (purl) DO UPDATE SET cpes = ARRAY( \
-             SELECT DISTINCT c FROM unnest(components.cpes || EXCLUDED.cpes) AS c ORDER BY c) \
+             SELECT DISTINCT c FROM unnest(components.cpes || EXCLUDED.cpes) AS c ORDER BY c), \
+             licenses = CASE WHEN cardinality(EXCLUDED.licenses) > 0 \
+                 THEN EXCLUDED.licenses ELSE components.licenses END \
          RETURNING id",
     )
     .bind(purl)
@@ -78,6 +92,7 @@ async fn upsert_component(
     .bind(ecosystem)
     .bind(version)
     .bind(cpes)
+    .bind(licenses)
     .fetch_one(&mut *conn)
     .await
     .with_context(|| format!("upsert component {purl}"))?;
@@ -119,7 +134,8 @@ pub async fn replace_components_in(
     let mut kept: HashSet<i64> = HashSet::new();
     let mut added = 0;
     for item in items {
-        let component_id = upsert_component(&mut *tx, &item.purl, &item.cpes).await?;
+        let component_id =
+            upsert_component(&mut *tx, &item.purl, &item.cpes, &item.licenses).await?;
         // Two items can share a purl; the later one wins, but it counts once.
         if kept.insert(component_id) && !existing.contains(&component_id) {
             added += 1;
@@ -164,18 +180,22 @@ pub async fn store_image_sbom(
     image_ref: &str,
     purls: &[String],
 ) -> anyhow::Result<()> {
-    let components: Vec<(String, Vec<String>)> =
-        purls.iter().map(|p| (p.clone(), Vec::new())).collect();
+    let components: Vec<ComponentFacts> = purls
+        .iter()
+        .map(|p| ComponentFacts {
+            purl: p.clone(),
+            ..Default::default()
+        })
+        .collect();
     store_image_components(pool, digest, image_ref, &components).await
 }
 
-/// Same as `store_image_sbom`, but each component is a (purl, cpes) pair so
-/// the SBOM's CPEs are unioned onto the stored components.
+/// `store_image_sbom` with each component's CPEs and licenses.
 pub async fn store_image_components(
     pool: &PgPool,
     digest: &str,
     image_ref: &str,
-    components: &[(String, Vec<String>)],
+    components: &[ComponentFacts],
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query(
@@ -195,8 +215,8 @@ pub async fn store_image_components(
         .bind(digest)
         .execute(&mut *tx)
         .await?;
-    for (purl, cpes) in components {
-        let component_id = upsert_component(&mut tx, purl, cpes).await?;
+    for c in components {
+        let component_id = upsert_component(&mut tx, &c.purl, &c.cpes, &c.licenses).await?;
         sqlx::query(
             "INSERT INTO image_components (digest, component_id) VALUES ($1, $2) \
              ON CONFLICT DO NOTHING",
@@ -306,6 +326,7 @@ pub async fn sync_declared(pool: &PgPool, declared: &[DeclaredComponent]) -> any
             .push(InventoryItem {
                 purl: d.purl.clone(),
                 cpes: vec![],
+                licenses: vec![],
                 direct: true,
                 via_image_digest: None,
             });
@@ -374,6 +395,7 @@ mod tests {
         InventoryItem {
             purl: purl.to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: None,
         }
@@ -430,6 +452,7 @@ mod tests {
                 digest.replace(':', "%3A")
             ),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: Some(digest.to_string()),
         }
@@ -514,6 +537,7 @@ mod tests {
         let image = InventoryItem {
             purl: "pkg:oci/app@sha256%3Ad1?repository_url=ghcr.io/o/app".to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: Some("sha256:d1".to_string()),
         };
@@ -602,12 +626,46 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn empty_licenses_keep_stored_and_non_empty_replace(pool: PgPool) {
+        let licenses = || {
+            sqlx::query_scalar::<_, Vec<String>>("SELECT licenses FROM components WHERE purl = $1")
+                .bind(A)
+                .fetch_one(&pool)
+        };
+        let facts = |licenses: &[&str]| ComponentFacts {
+            purl: A.to_string(),
+            cpes: vec![],
+            licenses: licenses.iter().map(|l| l.to_string()).collect(),
+        };
+        store_image_components(
+            &pool,
+            "sha256:d1",
+            "app:1",
+            &[facts(&["MIT", "BSD-3-Clause"])],
+        )
+        .await
+        .unwrap();
+        // Sight reports the same purl with no license data.
+        let svc = upsert_service(&pool, "prod", "api").await.unwrap();
+        replace_components(&pool, svc, Source::Cluster, &[item(A)])
+            .await
+            .unwrap();
+        assert_eq!(licenses().await.unwrap(), ["MIT", "BSD-3-Clause"]);
+
+        store_image_components(&pool, "sha256:d1", "app:2", &[facts(&["Apache-2.0"])])
+            .await
+            .unwrap();
+        assert_eq!(licenses().await.unwrap(), ["Apache-2.0"]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn component_via_two_routes_returned_once_direct_wins(pool: PgPool) {
         let svc = upsert_service(&pool, "prod", "api").await.unwrap();
         let openssl = "pkg:deb/debian/openssl@3.0.11?distro=debian-12";
         let image = InventoryItem {
             purl: "pkg:oci/app@sha256%3Ad1".to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: Some("sha256:d1".to_string()),
         };
@@ -645,6 +703,7 @@ mod tests {
         let image = InventoryItem {
             purl: "pkg:oci/app@sha256%3Ad2".to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: true,
             via_image_digest: Some("sha256:d2".to_string()),
         };

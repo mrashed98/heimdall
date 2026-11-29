@@ -18,3 +18,18 @@ export function componentUrl(search: string, below: string, realms: string[], of
   if (realms.length) q.set('realms', realms.join(','));
   return `/api/v1/components?${q}`;
 }
+/** Also `UNKNOWN_LICENSE` in src/ui_data.rs. */
+export const UNKNOWN_LICENSE = 'unknown';
+export function licenseText(licenses: string[]): string {
+  return licenses.length ? licenses.join(', ') : UNKNOWN_LICENSE;
+}
+export function licensesUrl(realms: string[], offset: number): string {
+  const q = new URLSearchParams({limit: String(PAGE_SIZE), offset: String(offset)});
+  if (realms.length) q.set('realms', realms.join(','));
+  return `/api/v1/licenses?${q}`;
+}
+export function licenseComponentsUrl(license: string, realms: string[], offset: number): string {
+  const q = new URLSearchParams({license, limit: String(PAGE_SIZE), offset: String(offset)});
+  if (realms.length) q.set('realms', realms.join(','));
+  return `/api/v1/components?${q}`;
+}

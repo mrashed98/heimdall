@@ -51,6 +51,7 @@ async fn components(pool: &PgPool, realm: &str, service: &str, items: &[(&str, b
         .map(|(purl, direct)| InventoryItem {
             purl: purl.to_string(),
             cpes: vec![],
+            licenses: vec![],
             direct: *direct,
             via_image_digest: None,
         })

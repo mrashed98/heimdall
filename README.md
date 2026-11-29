@@ -36,7 +36,7 @@ in-cluster Service.
 
 Open your Heimdall URL and sign in with your configured OIDC provider, a local
 account, or an API key. Choose your realms in the top bar, then explore
-findings, services, releases and oaths. Administrators can configure access as
+findings, services, licenses, releases and oaths. Administrators can configure access as
 described in the [sign-in guide](https://mrashed98.github.io/heimdall/guides/sign-in-access-control/).
 
 ### Alert rules in short

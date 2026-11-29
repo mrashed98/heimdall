@@ -5,7 +5,7 @@ struct UiQuery {
     realms: Option<String>, limit: Option<String>, offset: Option<String>,
     sort: Option<String>, order: Option<String>, kind: Option<String>, tab: Option<String>,
     days: Option<String>,
-    search: Option<String>, version_lt: Option<String>,
+    search: Option<String>, version_lt: Option<String>, license: Option<String>,
 }
 fn ui_data_routes() -> Router<AppState> {
     Router::new().route("/api/v1/ui/services", get(ui_services))
@@ -15,6 +15,7 @@ fn ui_data_routes() -> Router<AppState> {
         .route("/api/v1/trends", get(realm_trends))
         .route("/api/v1/services/{id}/trend", get(service_trend))
         .route("/api/v1/components", get(component_search))
+        .route("/api/v1/licenses", get(license_summary))
 }
 fn ui_realms(state: &AppState, p: &Principal, q: &UiQuery) -> Result<Vec<String>, ApiError> {
     p.require_read()?;
@@ -49,7 +50,7 @@ async fn ui_service_section(State(state): State<AppState>, p: Principal, UrlPath
     if !exists { return Err(ApiError::NotFound); }
     let (fields, default, select) = match section.as_str() {
         "info" => (vec![("name","s.name")], "s.name", "SELECT s.id,s.name,s.realm FROM services s WHERE s.id=$1"),
-        "components" => (vec![("purl","c.purl"),("version","c.version"),("source","sc.source")], "c.purl", "SELECT c.purl,c.version,sc.source,sc.direct FROM service_components sc JOIN components c ON c.id=sc.component_id WHERE sc.service_id=$1"),
+        "components" => (vec![("purl","c.purl"),("version","c.version"),("source","sc.source")], "c.purl", "SELECT c.purl,c.version,c.licenses,sc.source,sc.direct FROM service_components sc JOIN components c ON c.id=sc.component_id WHERE sc.service_id=$1"),
         "images" => (vec![("image","i.image_ref"),("digest","sc.via_image_digest")], "sc.via_image_digest", "SELECT DISTINCT sc.via_image_digest AS digest,i.image_ref AS image FROM service_components sc LEFT JOIN image_sboms i ON i.digest=sc.via_image_digest WHERE sc.service_id=$1 AND sc.via_image_digest IS NOT NULL"),
         "findings" => (vec![("advisory","f.ref_id"),("severity","CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END"),("kind","f.kind"),("opened","f.opened_at")], "f.opened_at", "SELECT f.id,f.ref_id,f.kind,f.severity,f.status,f.opened_at,c.purl FROM findings f LEFT JOIN components c ON c.id=f.component_id WHERE f.service_id=$1 AND f.status='open'"),
         _ => return Err(ApiError::NotFound),
@@ -104,8 +105,9 @@ async fn service_trend(State(state): State<AppState>, p: Principal, UrlPath(id):
     let sql = format!("SELECT row_to_json(t) FROM (SELECT {TREND_COLUMNS} FROM service_daily WHERE service_id=$1 AND {TREND_SINCE} ORDER BY day) t");
     Ok(Json(sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(id).bind(trend_days(&q)?).bind(state.clock.now().date_naive()).fetch_all(&state.pool).await?))
 }
-/// A search matching more components than this is refused, so one request
-/// never holds a whole inventory in memory; the caller narrows the text.
+/// `version_lt` is compared in Rust, over every candidate, so a search with it
+/// matching more components than this is refused: one request never holds a
+/// whole inventory in memory. Without it, SQL pages and nothing is capped.
 const COMPONENT_SEARCH_CAP: usize = 10_000;
 /// Every route by which a service in realms `$2` carries a component: its own
 /// rows (any source), and the contents of the images those rows run. `image`
@@ -122,31 +124,52 @@ fn carriers(only: &str) -> String {
       JOIN image_components ic ON ic.digest=sc.via_image_digest JOIN image_sboms i ON i.digest=ic.digest \
       WHERE {} )", only.replace("sc.component_id", "ic.component_id"))
 }
-/// Components whose package URL contains `search`, each with the services and
-/// images that carry it in the caller's realms, directly or inside an image.
-/// `version_lt` keeps versions below it, compared the way the matcher compares
-/// that package's versions.
+/// Also `UNKNOWN_LICENSE` in web/src/lib/data-pages.ts.
+const UNKNOWN_LICENSE: &str = "unknown";
+/// Components whose package URL contains `search` and whose licenses include
+/// `license` (`unknown` also matches components with none); at least one is
+/// required. Each comes with the services and images that carry it in the
+/// caller's realms. `version_lt` keeps versions below it, compared the way the
+/// matcher compares that package's versions.
 async fn component_search(State(state): State<AppState>, p: Principal, Query(q): Query<UiQuery>) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let realms = ui_realms(&state, &p, &q)?;
-    let search = given(&q.search).map(str::trim).unwrap_or("");
-    if search.chars().count() < 2 || search.contains('\0') { return Err(ApiError::BadRequest("search needs at least 2 characters and no NUL".into())); }
+    let search = given(&q.search).map(str::trim).filter(|s| !s.is_empty());
+    let license = given(&q.license).map(str::trim).filter(|l| !l.is_empty());
+    if search.is_none() && license.is_none() { return Err(ApiError::BadRequest("give search (at least 2 characters) or license".into())); }
+    if search.is_some_and(|s| s.chars().count() < 2) { return Err(ApiError::BadRequest("search needs at least 2 characters".into())); }
+    if search.into_iter().chain(license).any(|v| v.contains('\0')) { return Err(ApiError::BadRequest("search and license must not contain NUL".into())); }
     let below = given(&q.version_lt).map(str::trim).filter(|v| !v.is_empty());
     let (limit, offset) = (parse_limit(&q.limit)? as usize, parse_offset(&q.offset)? as usize);
-    let pattern = format!("%{}%", search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-    let sql = format!("{} SELECT c.id,c.purl,c.version FROM components c WHERE c.purl ILIKE $1 AND c.id IN (SELECT component_id FROM carriers) ORDER BY c.name_key, c.version, c.id LIMIT $3", carriers("true"));
+    let (sql_limit, sql_offset) = if below.is_none() { (limit, offset) } else { (COMPONENT_SEARCH_CAP + 1, 0) };
+    let pattern = search.map(|s| format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+    let sql = format!("{} SELECT c.id,c.purl,c.version FROM components c WHERE ($1::text IS NULL OR c.purl ILIKE $1) \
+        AND ($4::text IS NULL OR $4=ANY(c.licenses) OR ($4=$5 AND cardinality(c.licenses)=0)) \
+        AND c.id IN (SELECT component_id FROM carriers) ORDER BY c.name_key, c.version, c.id LIMIT $3 OFFSET $6", carriers("true"));
     let candidates: Vec<(i64, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(pattern).bind(&realms).bind(COMPONENT_SEARCH_CAP as i64 + 1).fetch_all(&state.pool).await?;
-    if candidates.len() > COMPONENT_SEARCH_CAP { return Err(ApiError::BadRequest(format!("more than {COMPONENT_SEARCH_CAP} components match; narrow the search"))); }
+        .bind(pattern).bind(&realms).bind(sql_limit as i64).bind(license).bind(UNKNOWN_LICENSE).bind(sql_offset as i64).fetch_all(&state.pool).await?;
+    if below.is_some() && candidates.len() > COMPONENT_SEARCH_CAP { return Err(ApiError::BadRequest(format!("more than {COMPONENT_SEARCH_CAP} components match with version_lt; narrow the search"))); }
     let below_version = |purl: &str, version: &str, b: &str| {
         let ecosystem = crate::purl::osv_package(purl).map_or_else(|| "generic".to_owned(), |p| p.ecosystem);
         crate::version::compare(&ecosystem, version, b) == Some(std::cmp::Ordering::Less)
     };
     let page: Vec<i64> = candidates.into_iter()
         .filter(|(_, purl, version)| below.is_none_or(|b| below_version(purl, version, b)))
-        .skip(offset).take(limit).map(|(id, _, _)| id).collect();
-    let sql = format!("{} SELECT row_to_json(t) FROM (SELECT c.purl,c.name_key,c.ecosystem,c.version, \
+        .skip(offset - sql_offset).take(limit).map(|(id, _, _)| id).collect();
+    let sql = format!("{} SELECT row_to_json(t) FROM (SELECT c.purl,c.name_key,c.ecosystem,c.version,c.licenses, \
         (SELECT coalesce(json_agg(json_build_object('id',s.id,'name',s.name,'realm',s.realm) ORDER BY s.realm,s.name),'[]') FROM services s WHERE s.id IN (SELECT service_id FROM carriers WHERE component_id=c.id)) AS services, \
         (SELECT coalesce(array_agg(DISTINCT image ORDER BY image),'{{}}') FROM carriers WHERE component_id=c.id AND image IS NOT NULL) AS images \
         FROM unnest($1::bigint[]) WITH ORDINALITY AS p(id,n) JOIN components c ON c.id=p.id ORDER BY p.n) t", carriers("sc.component_id=ANY($1)"));
     Ok(Json(sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(page).bind(&realms).fetch_all(&state.pool).await?))
+}
+/// Each license the caller's realms carry, over every component a service in
+/// them carries (directly or inside an image): how many distinct components
+/// and services. Components with no license data count under `unknown`.
+/// Most components first, then by license.
+async fn license_summary(State(state): State<AppState>, p: Principal, Query(q): Query<UiQuery>) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let realms = ui_realms(&state, &p, &q)?;
+    let sql = format!("{} SELECT row_to_json(t) FROM (SELECT l.license, count(DISTINCT cr.component_id) AS components, count(DISTINCT cr.service_id) AS services \
+        FROM carriers cr JOIN components c ON c.id=cr.component_id \
+        CROSS JOIN LATERAL unnest(CASE WHEN cardinality(c.licenses)=0 THEN ARRAY[$1::text] ELSE c.licenses END) AS l(license) \
+        GROUP BY l.license ORDER BY components DESC, l.license LIMIT $3 OFFSET $4) t", carriers("true"));
+    Ok(Json(sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(UNKNOWN_LICENSE).bind(&realms).bind(parse_limit(&q.limit)?).bind(parse_offset(&q.offset)?).fetch_all(&state.pool).await?))
 }

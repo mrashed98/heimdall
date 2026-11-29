@@ -316,6 +316,8 @@ pub struct ComponentRow {
     pub name_key: String,
     pub ecosystem: String,
     pub version: String,
+    /// Empty when no SBOM gave the component a license.
+    pub licenses: Vec<String>,
     pub source: String,
     pub direct: bool,
     pub via_image_digest: Option<String>,
@@ -885,8 +887,8 @@ async fn components_handler(
         return Err(ApiError::NotFound);
     }
     let rows: Vec<ComponentRow> = sqlx::query_as(
-        "SELECT c.id, c.purl, c.name_key, c.ecosystem, c.version, sc.source, sc.direct, \
-                sc.via_image_digest \
+        "SELECT c.id, c.purl, c.name_key, c.ecosystem, c.version, c.licenses, sc.source, \
+                sc.direct, sc.via_image_digest \
          FROM service_components sc JOIN components c ON c.id = sc.component_id \
          WHERE sc.service_id = $1 ORDER BY c.purl, sc.source",
     )
@@ -1171,7 +1173,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO components(purl,name_key,ecosystem,version) VALUES ('pkg:generic/shared@1','pkg:generic/shared','generic','1'),('pkg:generic/only-b@1','pkg:generic/only-b','generic','1')")
+        sqlx::query("INSERT INTO components(purl,name_key,ecosystem,version,licenses) VALUES ('pkg:generic/shared@1','pkg:generic/shared','generic','1','{MIT}'),('pkg:generic/only-b@1','pkg:generic/only-b','generic','1','{GPL-3.0}')")
             .execute(&pool)
             .await
             .unwrap();
@@ -1289,6 +1291,16 @@ mod tests {
         );
         assert_eq!(found[0]["services"].as_array().unwrap().len(), 1, "{found}");
         assert_eq!(found[0]["services"][0]["realm"], "a");
+        let (status, licenses) = get_session("/api/v1/licenses".into()).await;
+        assert_eq!(status, StatusCode::OK, "{licenses}");
+        assert_eq!(
+            licenses,
+            serde_json::json!([{"license": "MIT", "components": 1, "services": 1}]),
+            "GPL-3.0 is only in realm b, and b's service is not counted"
+        );
+        let (status, found) = get_session("/api/v1/components?license=GPL-3.0".into()).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert!(found.as_array().unwrap().is_empty(), "{found}");
         let (_, filtered) = get_session("/api/v1/status?realms=b".into()).await;
         assert!(filtered["severity"].as_array().unwrap().is_empty());
         assert!(filtered["services"].as_array().unwrap().is_empty());
@@ -1298,6 +1310,8 @@ mod tests {
             "/api/v1/ui/releases?realms=b",
             "/api/v1/trends?realms=b",
             "/api/v1/components?search=pkg&realms=b",
+            "/api/v1/components?license=MIT&realms=b",
+            "/api/v1/licenses?realms=b",
         ] {
             let (status, rows) = get_session(path.into()).await;
             assert_eq!(status, StatusCode::OK, "{path}: {rows}");
@@ -1385,6 +1399,63 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
             assert_eq!(body, serde_json::json!({"error":"no_access"}));
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn license_listing_pages_past_the_search_cap(pool: PgPool) {
+        use crate::inventory::store::upsert_service;
+        let api = upsert_service(&pool, "prod", "api").await.unwrap();
+        let n = COMPONENT_SEARCH_CAP + 5;
+        sqlx::query("INSERT INTO components(purl,name_key,ecosystem,version) SELECT 'pkg:npm/p'||g||'@1','pkg:npm/p'||g,'npm','1' FROM generate_series(1,$1) g")
+            .bind(n as i32)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO service_components(service_id,component_id,source) SELECT $1,id,'cluster' FROM components")
+            .bind(api)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let key = create_key(&pool, &[], "viewer", Scope::Read).await.unwrap();
+        let app = router(state(pool));
+        let purls = |body: &str| -> Vec<String> {
+            serde_json::from_str::<serde_json::Value>(body)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["purl"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (status, body) = get(
+            &app,
+            "/api/v1/components?license=unknown&limit=2&offset=0",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let first = purls(&body);
+        let (status, body) = get(
+            &app,
+            "/api/v1/components?license=unknown&limit=2&offset=2",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let second = purls(&body);
+        assert_eq!((first.len(), second.len()), (2, 2));
+        assert!(
+            first.iter().all(|p| !second.contains(p)),
+            "{first:?} {second:?}"
+        );
+        // version_lt is compared in Rust over every candidate, so it keeps the cap.
+        let (status, body) = get(
+            &app,
+            "/api/v1/components?license=unknown&version_lt=2",
+            Some(&key),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1517,6 +1588,20 @@ mod tests {
         );
         assert_eq!(
             search("/api/v1/components").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        // `license` alone is enough; given together, both must match.
+        let (_, rows) = search("/api/v1/components?search=log4j&license=unknown").await;
+        assert_eq!(versions(&rows), ["2.14.0", "2.17.1", "2.9.1"]);
+        let (status, rows) = search("/api/v1/components?search=log4j&license=MIT").await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert!(rows.as_array().unwrap().is_empty(), "{rows}");
+        assert_eq!(
+            search("/api/v1/components?search=l&license=MIT").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            search("/api/v1/components?license=a%00b").await.0,
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
