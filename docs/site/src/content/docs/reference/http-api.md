@@ -244,9 +244,9 @@ as not given), a `search` shorter than 2 characters, or a NUL in either. Rows:
 Scope `read`. Every license on the components the realms carry (in a service's
 own inventory, any source, or inside an image it runs), with how many distinct
 components have it and how many distinct services carry those components. A
-component with no license counts under `unknown`, together with any an SBOM
-names `unknown`; one with two licenses counts
-under each. Rows are ordered by `components`, most first, then by license.
+component with no license counts under `unknown`, and so does one whose SBOM
+gives its license as `unknown`. A component with two licenses counts under
+each. Rows are ordered by `components`, most first, then by license.
 
 | Parameter | Default | Meaning |
 |---|---|---|
