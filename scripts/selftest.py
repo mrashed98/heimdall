@@ -121,6 +121,13 @@ STATUS_CASES = [
      "git config remote.origin.fetch +refs/heads/feat:refs/remotes/origin/feat && git update-ref -d refs/remotes/origin/main"
      " && FAKE_STATE=success scripts/review-status.sh carry HEAD~1; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
      True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry with GIT_DIFF_OPTS hiding a nearby main edit",
+     "git switch -q main && seq 1 10 > c && git add c && git commit -qm c && git push -q origin main"
+     " && git switch -qc ctx && sed -i.bak 's/^5$/five/' c && rm c.bak && git commit -qam five && git push -q origin ctx"
+     " && reviewed=$(git rev-parse HEAD) && git switch -q main && sed -i.bak 's/^7$/seven/' c && rm c.bak"
+     " && git commit -qam seven && git push -q origin main && git switch -q ctx && git rebase -q main && git push -qf origin ctx"
+     " && GIT_DIFF_OPTS=--unified=0 FAKE_STATE=success scripts/review-status.sh carry $reviewed; s=$?; git switch -q feat; exit $s",
+     False, None),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),

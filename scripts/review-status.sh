@@ -47,6 +47,10 @@ case "$1" in
     git fetch -q origin "+refs/heads/$default:refs/remotes/$base"
     # Plumbing, so the user's diff config (color, external diff, textconv)
     # can't change the patch; --verbatim, so whitespace counts.
+    for c in "$old" "$head"; do
+      git merge-base "$c" "$base" >/dev/null ||
+        die "$(short "$c") has no merge base with $base (a shallow clone? git fetch --unshallow)"
+    done
     change() { env -u GIT_DIFF_OPTS git diff-tree -r -p --binary "$(git merge-base "$1" "$base")" "$1" | git patch-id --verbatim | cut -d ' ' -f 1; }
     [[ -n "$(change "$head")" ]] || die "$(short "$head") changes nothing on $base; there is no review to carry"
     [[ "$(change "$old")" == "$(change "$head")" ]] ||
