@@ -65,11 +65,13 @@ def docs(args: list[str]):
     if args:
         yield from (pathlib.Path(a) for a in args)
         return
-    # Tracked files only: not other worktrees under .claude/worktrees, nor
+    # Tracked files, and new ones git does not ignore (a doc written but not
+    # yet staged), so not other worktrees under .claude/worktrees (ignored) or
     # node_modules. No inherited GIT_* variables: inside a git hook they name
     # the real repository, not ROOT.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    r = subprocess.run(["git", "ls-files", "-z", "--", "*.md", "*.mdx"], cwd=ROOT, env=env,
+    # LC_ALL=C keeps git's "not a git repository" message untranslated.
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "LC_ALL": "C"}
+    r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md", "*.mdx"], cwd=ROOT, env=env,
                        capture_output=True, text=True)
     if r.returncode == 0:
         found = filter(None, r.stdout.split("\0"))

@@ -4,7 +4,8 @@
 # status, so a branch rule that requires `review-pr` keeps its pull request
 # unmergeable until that commit is reviewed too.
 #
-# A success names the hash of the PR description it covers;
+# A success names the hash of the PR description it covers, which must be the
+# reviewed one in $(git rev-parse --git-dir)/review-pr/pr-body.md;
 # .github/workflows/review-pr-body.yml sets the status back to pending when
 # the description is edited to anything else.
 #
@@ -38,14 +39,28 @@ post() { # sha state description
 head="$(git rev-parse HEAD)"
 branch="$(git symbolic-ref --short -q HEAD)" || die "HEAD is detached; check out the PR's branch"
 # Fetched by name into its tracking ref, so a single-branch clone sees it too.
-git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null &&
-  git merge-base --is-ancestor "$head" "origin/$branch" ||
+git ls-remote --exit-code -q origin "refs/heads/$branch" >/dev/null ||
+  die "no branch $branch on origin (or origin is unreachable); push it first"
+git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+git merge-base --is-ancestor "$head" "origin/$branch" ||
   die "$(short "$head") is not on origin/$branch; push it first (GitHub can only mark a commit it has)"
-# The PR description's blob hash, as the workflow computes it.
+hash_of() { printf '%s' "$1" | git hash-object --stdin | cut -c1-12; }
+# The live PR description's hash, as the workflow computes it, refused unless
+# it is the description that was reviewed.
 body_hash() {
-  local body
-  body="$(gh pr view "$branch" --json body --jq '.body // ""')" || die "no pull request for $branch; open it first"
-  printf '%s' "$body" | git hash-object --stdin | cut -c1-12
+  local live reviewed file
+  file="$(git rev-parse --git-dir)/review-pr/pr-body.md"
+  [[ -f "$file" ]] || die "no reviewed PR description at $file; /review-pr fix mode writes it"
+  live="$(gh pr view "$branch" --json body --jq '.body // ""')" || die "no pull request for $branch; open it first"
+  reviewed="$(cat "$file")"
+  [[ "$(hash_of "$live")" == "$(hash_of "$reviewed")" ]] ||
+    die "the PR description on GitHub is not the reviewed one ($file); gh pr edit --body-file it, or review the new text"
+  hash_of "$live"
+}
+# "state description" of $CONTEXT on a commit.
+status_of() {
+  gh api "repos/$(repo)/commits/$1/status?per_page=100" \
+    --jq "[.statuses[] | select(.context == \"$CONTEXT\")][0] | \"\\(.state) \\(.description)\""
 }
 
 case "$1" in
@@ -68,9 +83,11 @@ case "$1" in
     [[ -n "$(change "$head")" ]] || die "$(short "$head") changes nothing on $base; there is no review to carry"
     [[ "$(change "$old")" == "$(change "$head")" ]] ||
       die "$(short "$head") changes $base differently from $(short "$old"); review it"
-    state="$(gh api "repos/$(repo)/commits/$old/status" --jq ".statuses[] | select(.context == \"$CONTEXT\") | .state" | head -n 1)"
-    [[ "$state" == success ]] || die "$(short "$old") has no $CONTEXT success (it has '${state:-none}')"
     body="$(body_hash)"
+    was="$(status_of "$old")"
+    [[ "$was" == success* ]] || die "$(short "$old") has no $CONTEXT success (it has '${was%% *}')"
+    [[ "$was" == *"PR body $body" ]] ||
+      die "$(short "$old")'s pass covered another PR description; review the current one"
     post "$head" success "same change as $(short "$old"), which /review-pr passed; PR body $body"
     ;;
 esac

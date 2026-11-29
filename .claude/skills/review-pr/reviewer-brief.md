@@ -21,8 +21,8 @@ against the code, and read each one as a sentence: is it grammatical?
 - A rule with an exception the code has but the text omits (`carry`, #99).
 - A malformed phrase ("together with any an SBOM names", #98).
 - A list of what a check catches that is longer than its tests show (#99).
-- A doc outside the diff that the change made false ("license tracking is
-  planned", #98).
+- A doc outside the diff that the change made false (what-is-heimdall.md still
+  calling license tracking future work, #98).
 
 **A script that breaks in an unusual checkout.** For each shell or Python
 script the change adds or edits, run it in each of these and say what it
@@ -31,7 +31,9 @@ does:
 - a detached HEAD, and a linked worktree;
 - inside a git hook (`GIT_DIR`, `GIT_INDEX_FILE` set) and in the hook's
   `git checkout-index` copy, which is not a repository;
-- a tracked file deleted but not staged; a non-UTF-8 file;
+- a tracked file deleted but not staged; a new file not yet staged (a check
+  that reads only tracked files passes it locally and fails in CI, #99); a
+  non-UTF-8 file;
 - git or `gh` failing (no network, no pull request, a permission error):
   it must fail with its own message, never carry on or fall back silently;
 - user config that changes output (`color.ui=always`, `diff.external`,
@@ -45,7 +47,8 @@ fails.
 **A verdict that goes stale without anything noticing.** For anything that
 records approval (a status, a file, a flag): what can change after it is
 recorded (a commit, a rebase, the PR description), and what withdraws it
-then?
+then? Also what can change before it is recorded: does it record what was
+reviewed, or whatever is current when it is posted (#99)?
 
 **A test that passes when its behavior breaks.** Mutate each check the
 change adds and confirm a test fails. A self-test case that cannot tell the

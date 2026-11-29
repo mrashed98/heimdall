@@ -89,9 +89,9 @@ echo "$*" >> "$GH_LOG"
 case "$*" in
   "repo view --json defaultBranchRef"*) echo main ;;
   "repo view"*) echo o/r ;;
-  "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1; echo "the PR body" ;;
+  "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1; echo "${FAKE_LIVE_BODY:-the PR body}" ;;
   "api repos/o/r/commits/"*)  # the real response shape, another context first
-    printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s"}]}' "$FAKE_STATE" | jq -r "$4" ;;
+    printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s","description":"passed; PR body %s"}]}' "$FAKE_STATE" "${FAKE_OLD_HASH:-$BODY_HASH}" | jq -r "$4" ;;
 esac
 """
 STATUS_CASES = [
@@ -100,7 +100,9 @@ STATUS_CASES = [
     ("PASS on the pushed HEAD", "git push -q origin HEAD:refs/heads/main && scripts/review-status.sh PASS", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("PASS names the PR body it covers", "scripts/review-status.sh PASS", True, "PR body d6d3b25c73bf"),
     ("PASS with no pull request open", "FAKE_NO_PR=1 scripts/review-status.sh PASS", False, None),
-    ("PASS on a detached HEAD", "git checkout -q --detach && scripts/review-status.sh PASS; s=$?; git checkout -q -; exit $s", False, None),
+    ("PASS on a detached HEAD says so", "git checkout -q --detach && scripts/review-status.sh PASS 2>&1 | grep -q detached; s=$?; git checkout -q -; exit $s", True, None),
+    ("PASS when GitHub's description is not the reviewed one", "FAKE_LIVE_BODY=edited scripts/review-status.sh PASS", False, None),
+    ("PASS with no reviewed description says so", "mv .git/review-pr/pr-body.md x; scripts/review-status.sh PASS 2>&1 | grep -q 'no reviewed PR description'; s=$?; mv x .git/review-pr/pr-body.md; exit $s", True, None),
     ("FAIL", "scripts/review-status.sh FAIL", True, "statuses/{head} -f state=failure -f context=review-pr"),
     ("uncommitted changes on a pushed HEAD", "echo x >> f; scripts/review-status.sh PASS; s=$?; git checkout -q f; exit $s", False, None),
     ("carry with no change against main", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
@@ -137,7 +139,8 @@ STATUS_CASES = [
      " && scripts/review-status.sh PASS; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
      True, "statuses/{head} -f state=success -f context=review-pr"),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
-    ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry from a pass that covered another description", "FAKE_STATE=success FAKE_OLD_HASH=000000000000 scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry from a pass, same files, names the PR body", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "PR body {body}"),
     ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),
 ]
 
@@ -160,6 +163,10 @@ with tempfile.TemporaryDirectory() as tmp:
     git("add", "-A")
     git("commit", "-qm", "init")
     git("remote", "add", "origin", str(remote))
+    (repo / ".git/review-pr").mkdir()
+    (repo / ".git/review-pr/pr-body.md").write_text("the PR body\n")
+    env["BODY_HASH"] = subprocess.run(["git", "hash-object", "--stdin"], input="the PR body", env=env,
+                                      capture_output=True, text=True, check=True).stdout[:12]
     for name, cmd, want_ok, logged in STATUS_CASES:
         log.write_text("")
         r = subprocess.run(["bash", "-c", cmd], cwd=repo, env=env, capture_output=True, text=True)
@@ -169,8 +176,8 @@ with tempfile.TemporaryDirectory() as tmp:
             failures.append(f"review-status {name}: exit {r.returncode}, want {'0' if want_ok else 'non-zero'}; stderr {r.stderr.strip()!r}")
         elif logged is None and posts:
             failures.append(f"review-status {name}: posted a status: {posts}")
-        elif logged is not None and not any(logged.format(head=head) in line for line in posts):
-            failures.append(f"review-status {name}: want a POST with {logged.format(head=head)!r}, got {posts}")
+        elif logged is not None and not any(logged.format(head=head, body=env["BODY_HASH"]) in line for line in posts):
+            failures.append(f"review-status {name}: want a POST with {logged.format(head=head, body=env['BODY_HASH'])!r}, got {posts}")
 
 for f in failures:
     print(f)

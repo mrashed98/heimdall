@@ -19,8 +19,9 @@ In fix mode `/review-pr` posts its verdict as the `review-pr` commit status
 on the exact commit it reviewed (`scripts/review-status.sh`), so a commit
 pushed after the review has no status until it gets its own. The one
 exception is `review-status.sh carry`: it posts the pass on a rebased commit
-whose own patch against `main` is unchanged. A success names the PR
-description's hash, and editing the description withdraws it
+whose own patch against `main` is unchanged. A success names the hash
+of the reviewed PR description and is posted only while GitHub shows that
+description; on a same-repo PR, editing it afterwards withdraws the success
 (`.github/workflows/review-pr-body.yml`). The status says a verdict was
 posted; nothing proves a review ran.
 

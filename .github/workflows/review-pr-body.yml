@@ -10,6 +10,11 @@ on:
 permissions:
   statuses: write
 
+# One run per PR at a time, in order: a run for an older edit can't land
+# after a newer one.
+concurrency:
+  group: review-pr-body-${{ github.event.pull_request.number }}
+
 jobs:
   body:
     if: github.event.changes.body && github.event.pull_request.head.repo.full_name == github.repository
@@ -22,7 +27,7 @@ jobs:
         run: |
           body="$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")"
           hash="$(printf '%s' "$body" | git hash-object --stdin | cut -c1-12)"
-          now="$(gh api "repos/$REPO/commits/$SHA/status" --jq '[.statuses[] | select(.context == "review-pr")][0] | "\(.state) \(.description)"')"
+          now="$(gh api "repos/$REPO/commits/$SHA/status?per_page=100" --jq '[.statuses[] | select(.context == "review-pr")][0] | "\(.state) \(.description)"')"
           case "$now" in
             "success "*"PR body $hash") echo "review-pr covers this description" ;;
             success*) gh api -X POST "repos/$REPO/statuses/$SHA" -f state=pending -f context=review-pr \
