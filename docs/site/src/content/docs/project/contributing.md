@@ -24,9 +24,9 @@ instead of opening an issue.
    posts it after `/review-pr` passes the change and its description
    (`scripts/review-status.sh PASS`), or carries it to a rebase that makes the
    same change (`scripts/review-status.sh carry`). A new commit needs a new
-   one, and so does a person's edit to the description of a pull request
-   from a branch in this repository. Dependabot and release pull requests
-   need it too.
+   one. So does an edit that changes the description (outside cubic's
+   summary block) of a pull request from a branch in this repository.
+   Dependabot and release pull requests need it too.
 
 Direct pushes and force pushes to `main` are blocked for everyone.
 
