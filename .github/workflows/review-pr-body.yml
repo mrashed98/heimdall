@@ -1,0 +1,31 @@
+name: review-pr-body
+# A `review-pr` success covers one PR description: scripts/review-status.sh
+# writes its hash into the status. An edit that changes the description to
+# anything else sets the status back to pending, so the new text needs a
+# review before require-checks lets the PR merge.
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  statuses: write
+
+jobs:
+  body:
+    if: github.event.changes.body && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          body="$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")"
+          hash="$(printf '%s' "$body" | git hash-object --stdin | cut -c1-12)"
+          now="$(gh api "repos/$REPO/commits/$SHA/status" --jq '[.statuses[] | select(.context == "review-pr")][0] | "\(.state) \(.description)"')"
+          case "$now" in
+            "success "*"PR body $hash") echo "review-pr covers this description" ;;
+            success*) gh api -X POST "repos/$REPO/statuses/$SHA" -f state=pending -f context=review-pr \
+                        -f description="PR description changed after review; run /review-pr" ;;
+            *) echo "no review-pr success to withdraw ($now)" ;;
+          esac

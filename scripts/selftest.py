@@ -89,6 +89,7 @@ echo "$*" >> "$GH_LOG"
 case "$*" in
   "repo view --json defaultBranchRef"*) echo main ;;
   "repo view"*) echo o/r ;;
+  "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1; echo "the PR body" ;;
   "api repos/o/r/commits/"*)  # the real response shape, another context first
     printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s"}]}' "$FAKE_STATE" | jq -r "$4" ;;
 esac
@@ -97,6 +98,9 @@ STATUS_CASES = [
     # (name, shell command in the repo, want exit 0?, text the gh log must then hold, or None for no POST)
     ("HEAD not pushed", "scripts/review-status.sh PASS", False, None),
     ("PASS on the pushed HEAD", "git push -q origin HEAD:refs/heads/main && scripts/review-status.sh PASS", True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("PASS names the PR body it covers", "scripts/review-status.sh PASS", True, "PR body d6d3b25c73bf"),
+    ("PASS with no pull request open", "FAKE_NO_PR=1 scripts/review-status.sh PASS", False, None),
+    ("PASS on a detached HEAD", "git checkout -q --detach && scripts/review-status.sh PASS; s=$?; git checkout -q -; exit $s", False, None),
     ("FAIL", "scripts/review-status.sh FAIL", True, "statuses/{head} -f state=failure -f context=review-pr"),
     ("uncommitted changes on a pushed HEAD", "echo x >> f; scripts/review-status.sh PASS; s=$?; git checkout -q f; exit $s", False, None),
     ("carry with no change against main", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
@@ -128,6 +132,10 @@ STATUS_CASES = [
      " && git commit -qam seven && git push -q origin main && git switch -q ctx && git rebase -q main && git push -qf origin ctx"
      " && GIT_DIFF_OPTS=--unified=0 FAKE_STATE=success scripts/review-status.sh carry $reviewed; s=$?; git switch -q feat; exit $s",
      False, None),
+    ("PASS in a clone that does not track the branch",
+     "git config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main && git update-ref -d refs/remotes/origin/feat"
+     " && scripts/review-status.sh PASS; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
     ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
     ("carry from a pass, same files", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "statuses/{head} -f state=success -f context=review-pr"),
     ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),

@@ -45,11 +45,16 @@ rerun the checks after each. Then the fixes get the review the original
 change got, because the bots read what is pushed, not what was reviewed (on
 #75 and #98 they found what the fix commits and the PR description added):
 
+Before the first fix, note the reviewed head: the sha steps 1 to 9 ran on
+(`git rev-parse HEAD`). It starts every range below.
+
 1. Commit the fixes. Write the PR description (new, or the current one with
-   its claims updated) to `$(git rev-parse --git-dir)/review-pr/pr-body.md` (per worktree).
+   its claims updated) to `$(git rev-parse --git-dir)/review-pr/pr-body.md`
+   (per worktree; `mkdir -p` that directory first).
 2. Start one fresh reviewer on `git diff <reviewed head>..HEAD` plus that PR
    description: bugs, every claim against the code, and docs anywhere in the
    repo the branch made stale. It must not be an agent that wrote a fix.
+   Then make HEAD the reviewed head for the next round.
 3. Fix what it finds and go back to 1, until a reviewer finds no bug or
    doc-claim. Then run step 1 (repo checks) on HEAD.
 4. Push, then `gh pr create --body-file` / `gh pr edit --body-file` that
@@ -59,9 +64,10 @@ change got, because the bots read what is pushed, not what was reviewed (on
    that leaves the branch's own patch the same, `scripts/review-status.sh
    carry <reviewed sha>` moves the pass over. It refuses when `main` edited
    lines within 3 of the branch's changes, or a conflict was resolved by
-   hand; then this list runs again. The
-   status covers the code, not the PR description: that one is this list's
-   to review.
+   hand; then this list runs again. A success names the hash of the PR
+   description it covers; editing the description to anything else sets
+   the status back to pending (`.github/workflows/review-pr-body.yml`), so
+   post the verdict after the last `gh pr edit`.
 
 Write the scope (base, files, intent from commits and PR description) once
 and give the same scope to every step.
@@ -77,6 +83,11 @@ started one level down ends as one agent's read (it happened to steps 2 and
 4 on #98). For a skill that runs a panel, start its leaf agents here
 yourself, with the skill's prompts. A panel that ran with fewer agents than
 the skill names did not run; say so in the verdict.
+
+The first line of every reviewer's kickoff is `Read
+.claude/skills/review-pr/reviewer-brief.md before anything else.` It lists
+what bots found after a review passed. A brief written fresh each time
+dropped those classes, and cubic found them again (#99).
 
 1. **Repo checks.** `make lint` (format, version strings, links, CI sync,
    guard self-test, clippy, web); in report mode, in the snapshot. In fix

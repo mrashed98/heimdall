@@ -19,10 +19,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Changelogs record the past, including what was then planned; superpowers
 # holds frozen plans.
 SKIP = ("CHANGELOG.md", "docs/site/src/content/docs/project/changelog.md", "docs/superpowers/")
-# A space matches any run of whitespace, so a phrase wrapped across lines counts.
+# A space matches whitespace with Markdown emphasis (`*`, `_`) around it, so a
+# phrase wrapped across lines or split by emphasis counts. Backticks mark
+# code, such as a type named `Planned`, so they break a phrase.
 PROMISE = re.compile(
     (r"\b(?:is|are|was|were) planned\b|\bplanned for\b|\bcoming soon\b|\bwill be (?:added|supported)\b"
-     r"|\bin a (?:future|later) (?:release|version)\b|\bon the roadmap\b").replace(" ", r"\s+"),
+     r"|\bin a (?:future|later) (?:release|version)\b|\bon the roadmap\b").replace(" ", r"[*_]*\s+[*_]*"),
     re.I,
 )
 FIX = "say what Heimdall does today, and link planned work to the backlog (https://github.com/mrashed98/heimdall/issues) without naming it"
@@ -31,6 +33,8 @@ FIX = "say what Heimdall does today, and link planned work to the backlog (https
 BAD = [
     "License tracking and policies are planned.",
     "License tracking and policies are\n  planned.",
+    "The exporter is **planned**.",
+    "VEX is coming **soon**.",
     "SPDX export is planned.",
     "VEX was planned.",
     "Both were planned.",
@@ -46,6 +50,7 @@ GOOD = [
     "Planned work is in the [backlog](https://github.com/mrashed98/heimdall/issues).",
     "It shows each component's licenses but does not judge them.",
     "The planner runs once a day.",
+    "Push a `Planned` for each target.",
     "## What Heimdall does not do (yet)",
 ]
 
@@ -68,13 +73,16 @@ def docs(args: list[str]):
                        capture_output=True, text=True)
     if r.returncode == 0:
         found = filter(None, r.stdout.split("\0"))
-    else:
-        # Not a repository: the pre-commit hook's copy of the index, which
-        # holds only tracked files.
+    elif "not a git repository" in r.stderr:
+        # The pre-commit hook's copy of the index, which holds only tracked
+        # files.
         found = (q.relative_to(ROOT).as_posix() for q in ROOT.rglob("*")
                  if q.suffix in {".md", ".mdx"} and "node_modules" not in q.parts)
+    else:
+        sys.exit(f"check_docs_claims.py: git ls-files failed in {ROOT}: {r.stderr.strip()}")
     for rel in sorted(found):
-        if not rel.startswith(SKIP):
+        # A tracked doc deleted but not yet staged is still listed.
+        if not rel.startswith(SKIP) and (ROOT / rel).exists():
             yield ROOT / rel
 
 
