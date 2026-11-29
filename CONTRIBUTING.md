@@ -14,10 +14,13 @@ problem? Please read [SECURITY.md](SECURITY.md) instead of opening an issue.
 2. is approved by a code owner (see [.github/CODEOWNERS](.github/CODEOWNERS));
 3. has all review conversations resolved;
 4. is up to date with `main` (squash merge keeps history linear);
-5. has a `review-pr` success on its head commit. A maintainer posts it after
-   `/review-pr` passes the change and its description
-   (`scripts/review-status.sh`); a new commit, or an edit to the description,
-   needs a new one. Dependabot and release pull requests need it too.
+5. has a `review-pr` success on its head commit. Someone with push access
+   posts it after `/review-pr` passes the change and its description
+   (`scripts/review-status.sh PASS`), or carries it to a rebase that makes the
+   same change (`scripts/review-status.sh carry`). A new commit needs a new
+   one, and so does a person's edit to the description of a pull request
+   from a branch in this repository. Dependabot and release pull requests
+   need it too.
 
 Direct pushes and force pushes to `main` are blocked for everyone.
 
