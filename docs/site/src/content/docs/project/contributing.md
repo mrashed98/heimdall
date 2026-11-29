@@ -16,10 +16,17 @@ instead of opening an issue.
 
 `main` is protected. Nothing lands on it except through a pull request that:
 
-1. passes every required CI check (formatting, lints, tests, Helm chart validation, dependency audit, image build);
+1. passes every required CI check (formatting, lints, tests, Helm chart validation, dependency audit, image build, console build, docs build);
 2. is approved by a code owner;
 3. has all review conversations resolved;
-4. is up to date with `main` (squash merge keeps history linear).
+4. is up to date with `main` (squash merge keeps history linear);
+5. has a `review-pr` success on its head commit. Someone with push access
+   posts it after `/review-pr` passes the change and its description
+   (`scripts/review-status.sh PASS`), or carries it to a rebase that makes the
+   same change (`scripts/review-status.sh carry`). A new commit needs a new
+   one. So does an edit that changes the description (outside cubic's
+   summary block) of a pull request from a branch in this repository.
+   Dependabot and release pull requests need it too.
 
 Direct pushes and force pushes to `main` are blocked for everyone.
 
@@ -55,6 +62,8 @@ step instead of skipping it.
 `make review` runs `/review-pr`, a Claude Code review of the staged changes,
 and needs the `claude` CLI; without it the hook says so and skips that
 review. Skip it for one commit with `HEIMDALL_SKIP_AI_REVIEW=1 git commit`.
+That local review is a check before you commit; the `review-pr` status on
+the pull request is what the merge rules require.
 
 ## What a good change looks like
 

@@ -26,7 +26,7 @@ need() {
 
 step_fmt() { cargo fmt --check; }
 step_versions() { python3 scripts/release_version.py check; }
-step_links() { python3 scripts/check_repo_links.py; }
+step_links() { python3 scripts/check_repo_links.py && python3 scripts/check_docs_claims.py; }
 step_ci-sync() { python3 scripts/check_ci_sync.py; }
 # The guards themselves reject every bypass a review has found (selftest.py).
 step_scripts() { python3 scripts/selftest.py; }

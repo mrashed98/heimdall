@@ -15,6 +15,16 @@ every pstack verification step plus `make lint`, and `make check` only when
 Postgres and Docker are up; otherwise run `scripts/check.sh` yourself for the
 full CI check. The pre-commit hook runs it report-only on the staged changes
 (`scripts/review-pr.sh`; skip one commit with `HEIMDALL_SKIP_AI_REVIEW=1`).
+In fix mode `/review-pr` posts its verdict as the `review-pr` commit status
+on the exact commit it reviewed (`scripts/review-status.sh`), so a commit
+pushed after the review has no status until it gets its own. The one
+exception is `review-status.sh carry`: it posts the pass on a rebased commit
+whose own patch against `main` is unchanged. A success names the hash
+of the reviewed PR description (without cubic's marked summary block,
+`scripts/pr-body-hash.sh`) and is posted only while GitHub shows that
+description; on a same-repo PR, editing it afterwards withdraws the success
+(`.github/workflows/review-pr-body.yml`). The status says a verdict was
+posted; nothing proves a review ran.
 
 Judge a check by its exit status. Piping it through `grep`/`tail` replaces
 that status with grep's, which has passed a failing test and a failing
@@ -40,4 +50,8 @@ mistake can't happen.
 | Docs describe the code as it is: check status codes, paths and behaviors against the source before writing them. `docs/superpowers/` holds frozen plans and specs, not current behavior. | Links to repo files: `scripts/check_repo_links.py` (CI). Version numbers: `scripts/release_version.py check` (CI) for the places it lists. Site links: `npm run build` in `docs/site`. What the prose says: review. |
 | Never run two `cargo test` processes against one `DATABASE_URL` at once: sqlx test databases are named by test path and collide. | `scripts/check.sh` refuses to start while one runs. A bare `cargo test`: review. |
 | A guard covers everything it names, and proves it on examples of each form it claims. | `conventions.mjs`: each rule's `bad`/`good` examples are checked first. `every_read_route_is_checked_for_realm_scope`: reads every file under `src/`, and checks its route pattern on each `get` form first. |
+| What is pushed was reviewed: fix commits and the PR description made after a review get their own (`/review-pr` fix mode, last list). | The `review-pr` commit status (`scripts/review-status.sh`; `selftest.py` checks it refuses uncommitted, unpushed and changed commits, and names the PR body's hash), required by the `require-checks` ruleset, which has no bypass. A description edit withdraws it: `.github/workflows/review-pr-body.yml`. |
+| Every /review-pr reviewer reads `.claude/skills/review-pr/reviewer-brief.md`; a class a bot finds after a review passed is added there in the same PR. | Review (`/review-pr` SKILL.md, steps). |
+| Docs describe today; planned work is linked from the backlog, not named in a doc. Text outside the diff that a change made false is the change's to fix. | The future-work phrases listed in `PROMISE` in `scripts/check_docs_claims.py` (other wordings pass), in `check.sh links`. Other stale text: review (`/review-pr` step 5 searches the docs). |
+| A review panel (thermos, interrogate) starts its agents from the top session; one started inside a subagent collapses to one read. | Review (`/review-pr` steps 2 and 4). |
 | `scripts/check.sh` runs exactly what CI runs; a missing tool or a bad argument fails clearly, never skips. | `scripts/check_ci_sync.py` (`check.sh ci-sync`): fails on a CI check outside check.sh, a step CI never calls, differing Dockerfiles, or a check step (check.sh or docker build) with `if`/`continue-on-error`. `scripts/selftest.py` (`check.sh scripts`): feeds both scripts every bypass found so far and fails if one gets through. |

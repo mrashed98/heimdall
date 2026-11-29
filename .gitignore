@@ -15,3 +15,5 @@ docs/site/src/content/docs/decisions/[0-9][0-9][0-9][0-9]-*.md
 # Web build outputs
 web/node_modules/
 web/dist/
+# Agent worktrees (Claude Code)
+.claude/worktrees/

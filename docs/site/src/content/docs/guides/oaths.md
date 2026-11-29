@@ -4,7 +4,7 @@ description: Snooze or ignore an advisory on purpose, with a reason, a date and 
 ---
 
 Sometimes you cannot fix a vulnerability right away: the code path is not
-reachable, the upgrade is planned for next quarter, or it is a dev-only
+reachable, the upgrade is scheduled for next quarter, or it is a dev-only
 dependency. An **oath** records that decision so the advisory stops alerting,
 without becoming invisible or permanent.
 

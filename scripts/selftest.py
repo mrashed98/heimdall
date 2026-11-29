@@ -7,6 +7,7 @@ each broken copy of the CI workflows. Run as `scripts/check.sh scripts`.
 """
 
 import copy
+import os
 import pathlib
 import shutil
 import subprocess
@@ -77,6 +78,174 @@ for name, mutate, says in MUTATIONS:
         r = run([sys.executable, str(tree / "scripts/check_ci_sync.py")])
         if r.returncode == 0 or says not in r.stdout:
             failures.append(f"check_ci_sync.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
+
+
+# review-status.sh posts the `review-pr` status on the exact commit reviewed.
+# A stand-in `gh` logs each call. Git runs with an environment built from
+# scratch: inherited GIT_DIR or GIT_INDEX_FILE (set inside git hooks) would
+# point these commands at the real repository.
+FAKE_GH = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$*" in
+  "repo view --json defaultBranchRef"*) echo main ;;
+  "repo view"*) echo o/r ;;
+  "pr view"*) [ -n "$FAKE_NO_PR" ] && exit 1
+    # FAKE_EDIT_AFTER_POST: the description is edited once a status is posted.
+    if [ -n "$FAKE_EDIT_AFTER_POST" ] && grep -q -- "-X POST" "$GH_LOG"; then echo edited; exit 0; fi
+    if [ -n "$FAKE_FAIL_AFTER_POST" ] && grep -q -- "-X POST" "$GH_LOG"; then exit 1; fi
+    printf '%b\n' "${FAKE_LIVE_BODY:-the PR body}" ;;
+  "api repos/o/r/commits/"*)  # the real response shape, another context first
+    if [ "$FAKE_STATE" = absent ]; then printf '{"statuses":[{"context":"ci","state":"success"}]}' | jq -r "$4"; exit 0; fi
+    printf '{"statuses":[{"context":"ci","state":"success"},{"context":"review-pr","state":"%s","description":"passed; PR body %s"}]}' "$FAKE_STATE" "${FAKE_OLD_HASH:-$BODY_HASH}" | jq -r "$4" ;;
+esac
+"""
+STATUS_CASES = [
+    # (name, shell command in the repo, want exit 0?, text the gh log must then hold, or None for no POST)
+    ("HEAD not pushed says so", "scripts/review-status.sh PASS 2>&1 | grep -q 'no branch main on origin'", True, None),
+    ("PASS on the pushed HEAD", "git push -q origin HEAD:refs/heads/main && scripts/review-status.sh PASS", True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("PASS names the PR body it covers", "scripts/review-status.sh PASS", True, "PR body d6d3b25c73bf"),
+    ("PASS with no pull request open says only that",
+     "out=$(FAKE_NO_PR=1 scripts/review-status.sh PASS 2>&1); s=$?; echo \"$out\" | grep -qF 'could not read the pull request for main (none open, or gh failed)'"
+     " && ! echo \"$out\" | grep -q 'not the reviewed one' && [ $s != 0 ]", True, None),
+    ("PASS on a commit ahead of the pushed branch",
+     "git commit -q --allow-empty -m ahead && scripts/review-status.sh PASS; s=$?; git reset -q --hard HEAD~1; [ $s != 0 ]", True, None),
+    ("PASS on a detached HEAD says so", "git checkout -q --detach && scripts/review-status.sh PASS 2>&1 | grep -q detached; s=$?; git checkout -q -; exit $s", True, None),
+    ("PASS when GitHub's description is not the reviewed one", "FAKE_LIVE_BODY=edited scripts/review-status.sh PASS", False, None),
+    ("PASS with no reviewed description says so", "mv .git/review-pr/pr-body.md x; scripts/review-status.sh PASS 2>&1 | grep -q 'no reviewed PR description'; s=$?; mv x .git/review-pr/pr-body.md; exit $s", True, None),
+    ("FAIL", "scripts/review-status.sh FAIL", True, "statuses/{head} -f state=failure -f context=review-pr"),
+    ("uncommitted changes on a pushed HEAD", "echo x >> f; scripts/review-status.sh PASS; s=$?; git checkout -q f; exit $s", False, None),
+    ("carry with no change against main", "echo y >> f && git commit -qam y && git push -q origin HEAD:refs/heads/main && FAKE_STATE=success scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry across a rebase onto a moved main",
+     "git switch -qc feat && seq 1 30 > g && git add g && git commit -qm feat && git push -q origin feat"
+     " && git switch -q main && echo moved >> f && git commit -qam moved && git push -q origin main"
+     " && git switch -q feat && reviewed=$(git rev-parse HEAD) && git rebase -q main && git push -qf origin feat"
+     " && FAKE_STATE=success scripts/review-status.sh carry $reviewed",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry after the branch's own change was edited",
+     "reviewed=$(git rev-parse HEAD) && sed -i.bak 's/^20$/twenty/' g && rm g.bak && git commit -qam edit && git push -q origin feat"
+     " && FAKE_STATE=success scripts/review-status.sh carry $reviewed", False, None),
+    ("carry after a whitespace-only edit",
+     "reviewed=$(git rev-parse HEAD) && sed -i.bak 's/^1$/  1/' g && rm g.bak && git commit -qam ws && git push -q origin feat"
+     " && FAKE_STATE=success scripts/review-status.sh carry $reviewed", False, None),
+    ("carry with a user diff setting",
+     "git commit -q --allow-empty -m same && git push -q origin feat"
+     " && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=true"
+     " FAKE_STATE=success scripts/review-status.sh carry HEAD~1",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry in a single-branch clone",
+     "git config remote.origin.fetch +refs/heads/feat:refs/remotes/origin/feat && git update-ref -d refs/remotes/origin/main"
+     " && FAKE_STATE=success scripts/review-status.sh carry HEAD~1; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("carry with GIT_DIFF_OPTS hiding a nearby main edit",
+     "git switch -q main && seq 1 10 > c && git add c && git commit -qm c && git push -q origin main"
+     " && git switch -qc ctx && sed -i.bak 's/^5$/five/' c && rm c.bak && git commit -qam five && git push -q origin ctx"
+     " && reviewed=$(git rev-parse HEAD) && git switch -q main && sed -i.bak 's/^7$/seven/' c && rm c.bak"
+     " && git commit -qam seven && git push -q origin main && git switch -q ctx && git rebase -q main && git push -qf origin ctx"
+     " && GIT_DIFF_OPTS=--unified=0 FAKE_STATE=success scripts/review-status.sh carry $reviewed; s=$?; git switch -q feat; exit $s",
+     False, None),
+    ("PASS in a clone that does not track the branch",
+     "git config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main && git update-ref -d refs/remotes/origin/feat"
+     " && scripts/review-status.sh PASS; s=$?; git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; exit $s",
+     True, "statuses/{head} -f state=success -f context=review-pr"),
+    ("PASS ignores a bot's marked summary in the description",
+     "FAKE_LIVE_BODY='the PR body\\n\\n<!-- This is an auto-generated description by cubic. -->\\nsummary\\n<!-- End of auto-generated description by cubic. -->'"
+     " scripts/review-status.sh PASS", True, "PR body {body}"),
+    ("PASS when the description is edited while posting",
+     "FAKE_EDIT_AFTER_POST=1 scripts/review-status.sh PASS", False, "description=PR description changed while posting"),
+    ("PASS when the description can't be re-read after posting",
+     "FAKE_FAIL_AFTER_POST=1 scripts/review-status.sh PASS", False, "description=could not re-read the PR description"),
+    ("carry from a commit with no review-pr status says none",
+     "FAKE_STATE=absent scripts/review-status.sh carry HEAD~1 2>&1 | grep -q \"it has 'none'\"", True, None),
+    ("carry from a commit that did not pass", "git commit -q --allow-empty -m same && git push -q origin feat && FAKE_STATE=pending scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry from a pass that covered another description", "FAKE_STATE=success FAKE_OLD_HASH=000000000000 scripts/review-status.sh carry HEAD~1", False, None),
+    ("carry from a pass, same files, names the PR body", "FAKE_STATE=success scripts/review-status.sh carry HEAD~1", True, "PR body {body}"),
+    ("no verdict given is a usage error", "scripts/review-status.sh; [ $? = 2 ]", True, None),
+]
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = pathlib.Path(tmp)
+    remote, repo, bin_dir, log = tmp / "remote.git", tmp / "repo dir", tmp / "bin", tmp / "gh.log"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "FAKE_STATE"}
+    env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+                "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}", "GH_LOG": str(log)})
+    git = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=cwd, env=env, check=True, capture_output=True)
+    git("init", "-q", "--bare", str(remote), cwd=tmp)
+    git("init", "-q", "-b", "main", str(repo), cwd=tmp)
+    (repo / "scripts").mkdir()
+    for script in ["review-status.sh", "pr-body-hash.sh"]:
+        shutil.copy2(ROOT / "scripts" / script, repo / "scripts" / script)
+    (repo / "f").write_text("a\n")
+    git("add", "-A")
+    git("commit", "-qm", "init")
+    git("remote", "add", "origin", str(remote))
+    (repo / ".git/review-pr").mkdir()
+    (repo / ".git/review-pr/pr-body.md").write_text("the PR body\n")
+    env["BODY_HASH"] = subprocess.run(["git", "hash-object", "--stdin"], input="the PR body", env=env,
+                                      capture_output=True, text=True, check=True).stdout[:12]
+    for name, cmd, want_ok, logged in STATUS_CASES:
+        log.write_text("")
+        r = subprocess.run(["bash", "-c", cmd], cwd=repo, env=env, capture_output=True, text=True)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout.strip()
+        posts = [line for line in log.read_text().splitlines() if "-X POST" in line]
+        if (r.returncode == 0) != want_ok:
+            failures.append(f"review-status {name}: exit {r.returncode}, want {'0' if want_ok else 'non-zero'}; stderr {r.stderr.strip()!r}")
+        elif logged is None and posts:
+            failures.append(f"review-status {name}: posted a status: {posts}")
+        elif logged is not None and not any(logged.format(head=head, body=env["BODY_HASH"]) in line for line in posts):
+            failures.append(f"review-status {name}: want a POST with {logged.format(head=head, body=env['BODY_HASH'])!r}, got {posts}")
+
+# pr-body-hash.sh leaves out only cubic's complete marked block.
+START = "<!-- This is an auto-generated description by cubic. -->"
+END = "<!-- End of auto-generated description by cubic. -->"
+HASH_CASES = [
+    # (name, description, the description it must hash like)
+    ("cubic's block", f"the PR body\n\n{START}\nsummary\n{END}\n", "the PR body"),
+    ("cubic's block with CRLF", f"the PR body\r\n\r\n{START}\r\nsummary\r\n{END}\r\n", "the PR body"),
+    ("text after cubic's block", f"the PR body\n{START}\nsummary\n{END}\nadded later\n", "the PR body\nadded later"),
+    ("a start marker with no end", f"the PR body\n{START}\nhidden\n", f"the PR body\n{START}\nhidden"),
+    ("another bot's markers", "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx\n"
+                              "<!-- End of auto-generated description by mallory. -->\n",
+     "the PR body\n<!-- This is an auto-generated description by mallory. -->\nx\n"
+     "<!-- End of auto-generated description by mallory. -->"),
+    ("another bot's start marker before cubic's end marker",
+     "A\n<!-- This is an auto-generated description by mallory. -->\nhidden\n" + END + "\n",
+     "A\n<!-- This is an auto-generated description by mallory. -->\nhidden\n" + END),
+    ("cubic's block holding another bot's end marker",
+     f"A\n{START}\nx\n<!-- End of auto-generated description by mallory. -->\nvisible\n{END}\n", "A"),
+    ("two start markers and no end", f"A\n{START}\nsecret\n{START}\ny\n", f"A\n{START}\nsecret\n{START}\ny"),
+    ("a marker inside a line", f"the PR body\nsee {START}\nx\n{END}\n", f"the PR body\nsee {START}\nx\n{END}"),
+]
+hash_of = lambda s: subprocess.run([str(ROOT / "scripts/pr-body-hash.sh")], input=s, capture_output=True, text=True).stdout.strip()
+# The expected side is plain git, so a broken script can't break both sides.
+raw_hash = lambda s: subprocess.run(["git", "hash-object", "--stdin"], input=s, capture_output=True, text=True).stdout[:12]
+for name, body, like in HASH_CASES:
+    if hash_of(body) != raw_hash(like):
+        failures.append(f"pr-body-hash.sh on {name}: the hash differs from that of {like!r}")
+
+# check_docs_claims.py reads tracked docs and new ones git does not ignore.
+with tempfile.TemporaryDirectory() as tmp:
+    repo = pathlib.Path(tmp)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    (repo / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/check_docs_claims.py", repo / "scripts/check_docs_claims.py")
+    (repo / "ok.md").write_text("Heimdall tracks licenses.\n")
+    (repo / ".gitignore").write_text("ignored/\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    (repo / "ignored").mkdir()
+    (repo / "ignored/old.md").write_text("Foo is planned.\n")
+    for name, setup, want in [("an ignored doc", None, 0), ("a new unstaged doc", "new.md", 1)]:
+        if setup:
+            (repo / setup).write_text("Foo is planned.\n")
+        r = subprocess.run([sys.executable, str(repo / "scripts/check_docs_claims.py")], cwd=repo, env=env,
+                           capture_output=True, text=True)
+        if r.returncode != want:
+            failures.append(f"check_docs_claims.py on {name}: exit {r.returncode}, want {want}; {r.stdout.strip()!r}")
 
 for f in failures:
     print(f)
