@@ -131,12 +131,73 @@ impl LicensePolicy {
 /// LLVM-exception`) when it matches the whole text or the license alone: an
 /// exception only grants more.
 fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
-    let names: Vec<&str> = [leaf.full.as_str(), leaf.base.as_str()]
-        .into_iter()
-        .chain(spdx_alias(&leaf.full))
-        .chain(spdx_alias(&leaf.base))
-        .collect();
+    let mut names: Vec<String> = vec![leaf.full.clone(), leaf.base.clone()];
+    for n in [&leaf.full, &leaf.base] {
+        names.extend(spdx_alias(n).map(String::from));
+        names.extend(current_spdx(n));
+    }
     patterns.iter().any(|p| names.iter().any(|n| glob(p, n)))
+}
+
+/// What a deprecated SPDX id is now called: a bare GNU license id
+/// (`GPL-2.0`, `LGPL-2.0`, `GFDL-1.3`) is `-only`, one ending in `+` is
+/// `-or-later`, and `GPL-x.y-with-NAME-exception` is `GPL-x.y-only WITH` that
+/// exception (both the whole expression and the license alone are returned).
+fn current_spdx(id: &str) -> Vec<String> {
+    const GNU: [&str; 4] = ["GPL-", "LGPL-", "AGPL-", "GFDL-"];
+    const EXCEPTIONS: [(&str, &str); 7] = [
+        (
+            "gpl-2.0-with-autoconf-exception",
+            "GPL-2.0-only WITH Autoconf-exception-2.0",
+        ),
+        (
+            "gpl-2.0-with-bison-exception",
+            "GPL-2.0-only WITH Bison-exception-2.2",
+        ),
+        (
+            "gpl-2.0-with-classpath-exception",
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+        ),
+        (
+            "gpl-2.0-with-font-exception",
+            "GPL-2.0-only WITH Font-exception-2.0",
+        ),
+        (
+            "gpl-2.0-with-gcc-exception",
+            "GPL-2.0-only WITH GCC-exception-2.0",
+        ),
+        (
+            "gpl-3.0-with-autoconf-exception",
+            "GPL-3.0-only WITH Autoconf-exception-3.0",
+        ),
+        (
+            "gpl-3.0-with-gcc-exception",
+            "GPL-3.0-only WITH GCC-exception-3.1",
+        ),
+    ];
+    let lower = id.to_ascii_lowercase();
+    if let Some((_, now)) = EXCEPTIONS.iter().find(|(old, _)| *old == lower) {
+        let base = now.split(" WITH ").next().unwrap_or(now);
+        return vec![now.to_string(), base.to_string()];
+    }
+    let upper = id.to_ascii_uppercase();
+    let Some(family) = GNU.iter().find(|f| upper.starts_with(*f)) else {
+        return Vec::new();
+    };
+    let rest = &upper[family.len()..];
+    let (version, later) = match rest.strip_suffix('+') {
+        Some(v) => (v, true),
+        None => (rest, false),
+    };
+    let is_version = version.split('.').count() == 2
+        && version
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if !is_version {
+        return Vec::new();
+    }
+    let suffix = if later { "or-later" } else { "only" };
+    vec![format!("{family}{version}-{suffix}")]
 }
 
 /// The SPDX id a common license name stands for. Names are compared
@@ -182,7 +243,6 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv2",
-            "gpl20",
             "gpl2",
             "gnugplv2",
             "gnugeneralpubliclicensev2",
@@ -195,7 +255,6 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv2+",
-            "gpl20+",
             "gpl2+",
             "gnugeneralpubliclicensev2orlater",
             "gnugeneralpubliclicensev2orlatergplv2+",
@@ -205,7 +264,6 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv3",
-            "gpl30",
             "gpl3",
             "gnugplv3",
             "gnugeneralpubliclicensev3",
@@ -218,7 +276,6 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv3+",
-            "gpl30+",
             "gpl3+",
             "gnugeneralpubliclicensev3orlater",
             "gnugeneralpubliclicensev3orlatergplv3+",
@@ -233,25 +290,23 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "lgplv3",
-            "lgpl30",
             "lgpl3",
             "gnulessergeneralpubliclicensev3",
             "gnulessergeneralpubliclicensev30",
         ],
         "LGPL-3.0-only",
     ),
-    (&["lgplv3+", "lgpl3+", "lgpl30+"], "LGPL-3.0-or-later"),
+    (&["lgplv3+", "lgpl3+"], "LGPL-3.0-or-later"),
     (
         &[
             "agplv3",
-            "agpl30",
             "agpl3",
             "gnuafferogeneralpubliclicensev3",
             "gnuafferogeneralpubliclicensev30",
         ],
         "AGPL-3.0-only",
     ),
-    (&["agplv3+", "agpl3+", "agpl30+"], "AGPL-3.0-or-later"),
+    (&["agplv3+", "agpl3+"], "AGPL-3.0-or-later"),
     (
         &["bsd2clause", "simplifiedbsd", "freebsd", "bsd2"],
         "BSD-2-Clause",
@@ -564,22 +619,28 @@ mod tests {
         assert_eq!(spdx_alias("LGPLv2.1"), Some("LGPL-2.1-only"));
         // Deprecated SPDX ids match their current ones.
         for (old, id) in [
+            ("GPL-1.0+", "GPL-1.0-or-later"),
             ("GPL-2.0", "GPL-2.0-only"),
-            ("GPL-2.0+", "GPL-2.0-or-later"),
-            ("GPL-3.0", "GPL-3.0-only"),
             ("GPL-3.0+", "GPL-3.0-or-later"),
+            ("LGPL-2.0", "LGPL-2.0-only"),
+            ("LGPL-2.0+", "LGPL-2.0-or-later"),
             ("LGPL-2.1", "LGPL-2.1-only"),
             ("LGPL-3.0", "LGPL-3.0-only"),
-            ("LGPL-3.0+", "LGPL-3.0-or-later"),
-            ("AGPL-3.0", "AGPL-3.0-only"),
             ("AGPL-3.0+", "AGPL-3.0-or-later"),
+            ("GFDL-1.3", "GFDL-1.3-only"),
+            (
+                "GPL-2.0-with-classpath-exception",
+                "GPL-2.0-only WITH Classpath-exception-2.0",
+            ),
+            ("GPL-2.0-with-classpath-exception", "GPL-2.0-only"),
         ] {
             assert_eq!(
                 policy(&[], &[id]).check(&l(&[old])),
                 Some(LicenseReason::Denied),
-                "{old}"
+                "{old} {id}"
             );
         }
+        assert!(current_spdx("GPL-2").is_empty() && current_spdx("MIT").is_empty());
         // X11 is its own SPDX license, not MIT.
         assert_eq!(
             policy(&["MIT"], &[]).check(&l(&["X11"])),

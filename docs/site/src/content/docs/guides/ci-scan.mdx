@@ -66,7 +66,7 @@ runners only (amd64 or arm64).
 | `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
 | `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
 | `github-token` | `github.token` | Used for the GitHub Advisory Database fallback when OSV is down. |
-| `repository` | the action's own repository | `owner/name` that publishes the release binaries; its releases must be public. Set it when the action is used locally (`uses: ./`). |
+| `repository` | the action's own repository | `owner/name` that publishes the release binaries; the repository must be public. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
 
 The step's `verdict` output is `pass`, `fail`, `unverified`, or `error` when

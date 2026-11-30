@@ -51,7 +51,7 @@ inputs:
     description: Token for the GitHub Advisory Database fallback when OSV is down.
     default: ${{ github.token }}
   repository:
-    description: GitHub repository (owner/name) that publishes the heimdall release binaries; its releases must be public.
+    description: GitHub repository (owner/name) that publishes the heimdall release binaries; the repository must be public.
     default: ${{ github.action_repository }}
   version:
     description: Heimdall release to download (a tag such as v0.6.0, or latest).

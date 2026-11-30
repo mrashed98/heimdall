@@ -20,7 +20,7 @@ inputs:
     description: API key with ingest scope.
     required: true
   repository:
-    description: GitHub repository (owner/name) that publishes the heimdall release binaries.
+    description: GitHub repository (owner/name) that publishes the heimdall release binaries; the repository must be public.
     default: ${{ github.action_repository }}
   version:
     description: Heimdall release to download (a tag such as v0.6.0, or latest).

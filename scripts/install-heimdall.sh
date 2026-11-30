@@ -4,7 +4,7 @@
 #
 #   REPO=owner/name VERSION=v0.6.0|latest scripts/install-heimdall.sh DIR
 #
-# The repository's releases must be public. Linux runners only (the release
+# The repository must be public. Linux runners only (the release
 # publishes heimdall-linux-amd64 and -arm64).
 set -euo pipefail
 dir="${1:?usage: install-heimdall.sh DIR}"
@@ -31,7 +31,7 @@ trap 'rm -rf "$tmp"' EXIT
 fetch() {
   local url="$base/$1"
   curl -fsSL -o "$tmp/$1" "$url" || {
-    echo "install-heimdall.sh: could not download $url; check the 'repository' and 'version' inputs (the release must be public)." >&2
+    echo "install-heimdall.sh: could not download $url; check the 'repository' and 'version' inputs (the repository must be public)." >&2
     exit 2
   }
 }
