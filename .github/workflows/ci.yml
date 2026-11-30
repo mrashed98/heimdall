@@ -127,8 +127,6 @@ jobs:
 
   licenses:
     runs-on: ubuntu-latest
-    env:
-      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -139,6 +137,8 @@ jobs:
           scripts/install-syft.sh "$RUNNER_TEMP/syft"
           echo "$RUNNER_TEMP/syft" >> "$GITHUB_PATH"
       - run: scripts/check.sh licenses
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   docker:
     runs-on: ubuntu-latest

@@ -533,7 +533,7 @@ fn sbom_license_violations(
 async fn run_scan(args: ScanArgs) -> anyhow::Result<ScanReport> {
     use anyhow::Context;
     let target = match (args.sbom, &args.target) {
-        (Some(path), _) => ScanTarget::Sbom(path),
+        (Some(path), _) => ScanTarget::Sbom(scan::relative(&path, &std::env::current_dir()?)),
         (None, Some(t)) => ScanTarget::parse(t, &std::env::current_dir()?),
         (None, None) => unreachable!("clap requires a target or --sbom"),
     };

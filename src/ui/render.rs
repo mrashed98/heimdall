@@ -221,7 +221,7 @@ pub fn scan_report(style: &Style, r: &ScanReport) -> String {
         severity_summary(style, &severities)
     ));
     out.push_str(&licenses_section(style, &r.licenses));
-    let source = (r.checked > 0 || r.unverified.is_empty()).then_some(r.source);
+    let source = (r.checked > 0).then_some(r.source);
     out.push_str(&tail(style, &r.unverified, r.verdict, source));
     out
 }

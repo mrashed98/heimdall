@@ -97,7 +97,7 @@ runs:
         SYFT_CHECK_FOR_APP_UPDATE: "false"
       run: |
         set -uo pipefail
-        report="${JSON_FILE:-$RUNNER_TEMP/heimdall-scan.json}"
+        report="$RUNNER_TEMP/heimdall-scan-report.json"
         rm -f "$report"
         args=(--fail-on "$FAIL_ON" --json "$report")
         if [ -n "$SBOM" ]; then
@@ -116,7 +116,9 @@ runs:
         [ "$SUMMARY" = "true" ] && args+=(--summary "$GITHUB_STEP_SUMMARY")
         code=0
         heimdall scan "${args[@]}" || code=$?
-        # Exit 2 means unverified or could not run; the report's verdict tells which.
+        [ -n "$JSON_FILE" ] && [ -f "$report" ] && cp "$report" "$JSON_FILE"
+        # Exit 2 means unverified or could not run. heimdall writes the JSON
+        # report after every other output, so its verdict tells which.
         case "$code" in
           0) verdict=pass ;;
           1) verdict=fail ;;

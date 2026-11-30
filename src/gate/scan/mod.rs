@@ -105,7 +105,7 @@ impl ScanTarget {
 
 /// `path` under `cwd` without the `cwd` part, `.` for `cwd` itself; other
 /// paths as given, without a leading `./`.
-fn relative(path: &Path, cwd: &Path) -> PathBuf {
+pub fn relative(path: &Path, cwd: &Path) -> PathBuf {
     let rel = match path.strip_prefix(cwd) {
         Ok(r) if path.is_absolute() => r,
         _ => path.strip_prefix(".").unwrap_or(path),
@@ -235,7 +235,12 @@ pub async fn scan(
             ScanTarget::Dir(d) => Some(d.clone()),
             _ => None,
         },
-        verdict: verdict(&findings, &licenses, &unverified, opts.fail_on),
+        verdict: verdict(
+            &findings,
+            &licenses,
+            &still_unverified(&unverified, &findings),
+            opts.fail_on,
+        ),
         source,
         components: sbom.components.len(),
         checked: checked.len().saturating_sub(unverified.len()),
@@ -287,7 +292,8 @@ async fn split_debian(
     for h in hits {
         if h.advisory.starts_with("DEBIAN-CVE-") {
             let debian_id = h.advisory.clone();
-            add_cve(&mut out, &h, debian_id, h.severity, None);
+            let names: Vec<String> = h.oath_ids.clone();
+            add_cve(&mut out, &h, debian_id, h.severity, &names);
             continue;
         }
         let ids = debian_cves(&h);
@@ -300,7 +306,13 @@ async fn split_debian(
                 .get(&debian_id)
                 .map(severity::normalize)
                 .unwrap_or(Severity::Unknown);
-            add_cve(&mut out, &h, debian_id, sev, Some(&h.advisory));
+            add_cve(
+                &mut out,
+                &h,
+                debian_id,
+                sev,
+                std::slice::from_ref(&h.advisory),
+            );
         }
     }
     out
@@ -308,10 +320,16 @@ async fn split_debian(
 
 /// Add `debian_id`'s CVE on `h`'s package to `out`, or merge it into the
 /// finding already there: the higher rating, a fix if it had none, and
-/// `via` (the DSA/DLA that fixes it) among its names.
-fn add_cve(out: &mut Vec<Hit>, h: &Hit, debian_id: String, sev: Severity, via: Option<&str>) {
+/// `also` (the DSA/DLA that fixes it, or the record's own aliases) among its
+/// names.
+fn add_cve(out: &mut Vec<Hit>, h: &Hit, debian_id: String, sev: Severity, also: &[String]) {
     let cve = debian_id.trim_start_matches("DEBIAN-").to_string();
-    let names = std::iter::once(debian_id).chain(via.map(String::from));
+    let mut names: Vec<String> = vec![debian_id];
+    for n in also {
+        if !names.contains(n) && *n != cve {
+            names.push(n.clone());
+        }
+    }
     match out
         .iter_mut()
         .find(|o| o.purl == h.purl && o.advisory == cve)
@@ -345,6 +363,20 @@ fn rated_max(a: Severity, b: Severity) -> Severity {
         (Severity::Unknown, x) | (x, Severity::Unknown) => x,
         (a, b) => a.max(b),
     }
+}
+
+/// The unverified purls that could still fail the build: a purl whose
+/// findings are all ignored is left out, since what could not be read about
+/// it was ignored anyway. A purl with no finding (OSV did not answer) stays.
+fn still_unverified(unverified: &[String], findings: &[ScanFinding]) -> Vec<String> {
+    unverified
+        .iter()
+        .filter(|p| {
+            let mine: Vec<&ScanFinding> = findings.iter().filter(|f| f.purl == **p).collect();
+            mine.is_empty() || mine.iter().any(|f| !f.ignored)
+        })
+        .cloned()
+        .collect()
 }
 
 /// `fail` on a license violation or an unignored finding at or above
@@ -707,6 +739,7 @@ mod tests {
             json!({"id": "DSA-3-1", "modified": modified,
                    "upstream": ["CVE-2026-9", "DEBIAN-CVE-2026-9"], "affected": affected}),
             json!({"id": "DEBIAN-CVE-2026-9", "modified": modified, "affected": affected,
+                   "aliases": ["GHSA-dddd-eeee-ffff"],
                    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:H"}]}),
         ];
         for rec in records {
@@ -748,7 +781,40 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(r.verdict, Verdict::Pass, "cve_first={cve_first}");
+            // The DEBIAN-CVE record's own aliases name the finding too.
+            o.ignore = ignore("GHSA-dddd-eeee-ffff");
+            let r = scan(&clients(&osv), &target, &sbom, &o, day("2026-11-30"))
+                .await
+                .unwrap();
+            assert_eq!(r.verdict, Verdict::Pass, "cve_first={cve_first}");
         }
+    }
+
+    #[test]
+    fn a_purl_whose_findings_are_all_ignored_is_not_unverified() {
+        let f = |purl: &str, ignored| ScanFinding {
+            advisory: "A".into(),
+            aliases: vec![],
+            severity: Severity::Unknown,
+            purl: purl.into(),
+            fixed: None,
+            ignored,
+            locations: vec![],
+        };
+        let unverified = vec![
+            "pkg:npm/a@1".to_string(),
+            "pkg:npm/b@1".into(),
+            "pkg:npm/c@1".into(),
+        ];
+        let findings = [
+            f("pkg:npm/a@1", true),
+            f("pkg:npm/b@1", true),
+            f("pkg:npm/b@1", false),
+        ];
+        assert_eq!(
+            still_unverified(&unverified, &findings),
+            vec!["pkg:npm/b@1".to_string(), "pkg:npm/c@1".into()]
+        );
     }
 
     #[test]

@@ -69,9 +69,11 @@ runners only (amd64 or arm64).
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries; the repository must be public. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
 
-The step's `verdict` output is `pass`, `fail`, `unverified`, or `error` when
-the scan could not run (syft failed, the SBOM could not be read). An `error`
-always fails the step, so a broken scan never reads as a pass.
+The scan step's `verdict` output is `pass`, `fail`, `unverified`, or `error`
+when the scan started but could not finish (syft failed, the SBOM could not be
+read, an output file could not be written). An `error` always fails the step,
+so a broken scan never reads as a pass. If installing heimdall or syft fails,
+the action stops before the scan step and sets no `verdict`.
 
 ### Coming from trivy-action
 

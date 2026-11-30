@@ -34,10 +34,6 @@ pub async fn run(run: &ScanRun, http: reqwest::Client) -> anyhow::Result<ScanRep
     let today = crate::Clock::default().now().date_naive();
     let report = scan(&clients, &run.target, &sbom, &run.opts, today).await?;
 
-    if let Some(p) = &run.json {
-        std::fs::write(p, serde_json::to_vec_pretty(&report)?)
-            .with_context(|| format!("writing {}", p.display()))?;
-    }
     if let Some(p) = &run.sarif {
         std::fs::write(p, serde_json::to_vec_pretty(&output::sarif(&report))?)
             .with_context(|| format!("writing {}", p.display()))?;
@@ -48,6 +44,11 @@ pub async fn run(run: &ScanRun, http: reqwest::Client) -> anyhow::Result<ScanRep
             .append(true)
             .open(p)
             .and_then(|mut f| f.write_all(output::summary(&report).as_bytes()))
+            .with_context(|| format!("writing {}", p.display()))?;
+    }
+    // Last: a JSON report on disk means every other output was written too.
+    if let Some(p) = &run.json {
+        std::fs::write(p, serde_json::to_vec_pretty(&report)?)
             .with_context(|| format!("writing {}", p.display()))?;
     }
     Ok(report)

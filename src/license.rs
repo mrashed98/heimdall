@@ -130,7 +130,8 @@ impl LicensePolicy {
 
 /// A pattern matches a license with an exception (`Apache-2.0 WITH
 /// LLVM-exception`) when it matches the whole text or the license alone: an
-/// exception only grants more.
+/// exception only grants more. Common names and deprecated ids are read as
+/// their SPDX id on both sides, in the license and in the pattern.
 fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
     let mut names: Vec<String> = vec![leaf.full.clone(), leaf.base.clone()];
     for n in [&leaf.full, &leaf.base] {
@@ -150,7 +151,12 @@ fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
             .collect();
         names.extend(current);
     }
-    patterns.iter().any(|p| names.iter().any(|n| glob(p, n)))
+    patterns.iter().any(|p| {
+        let mut forms = vec![p.trim().to_string()];
+        forms.extend(spdx_alias(p).map(String::from));
+        forms.extend(current_spdx(p.trim()));
+        forms.iter().any(|f| names.iter().any(|n| glob(f, n)))
+    })
 }
 
 /// What a deprecated SPDX id is now called: a bare GNU license id
@@ -711,6 +717,16 @@ mod tests {
         );
         assert_eq!(
             policy(&[], &["LGPL-*"]).check(&l(&["wxWindows"])),
+            Some(LicenseReason::Denied)
+        );
+        // Patterns are read the same way as licenses.
+        assert_eq!(policy(&["GPL-3.0"], &[]).check(&l(&["GPL-3.0-only"])), None);
+        assert_eq!(
+            policy(&["Apache 2.0"], &[]).check(&l(&["Apache-2.0"])),
+            None
+        );
+        assert_eq!(
+            policy(&[], &["GPLv3"]).check(&l(&["GPL-3.0-only"])),
             Some(LicenseReason::Denied)
         );
         // X11 is its own SPDX license, not MIT.

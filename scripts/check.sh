@@ -50,7 +50,13 @@ step_audit() {
 step_licenses() {
   need syft "install it: scripts/install-syft.sh <dir> (or brew install syft)"
   local rust npm_only docs_build_only
-  rust="$(python3 -c 'import tomllib; print(",".join(tomllib.load(open("deny.toml", "rb"))["licenses"]["allow"]))')"
+  rust="$(python3 - <<'PY'
+import re
+block = re.search(r"^\[licenses\].*?^allow = \[(.*?)^\]", open("deny.toml").read(), re.S | re.M)
+print(",".join(re.findall(r'^\s*"([^"]+)"', block.group(1), re.M)))
+PY
+)"
+  [ -n "$rust" ] || { echo "check.sh: no [licenses] allow list found in deny.toml" >&2; exit 1; }
   npm_only="CC0-1.0,BlueOak-1.0.0,MPL-2.0,OFL-1.1"
   docs_build_only="LGPL-3.0-or-later"
   # The console's packages are all devDependencies, yet vite bundles them.
@@ -58,6 +64,9 @@ step_licenses() {
   # Lockfiles only, as in CI: a local node_modules adds what its packages
   # ship (their own CI files), not what the build uses.
   export SYFT_EXCLUDE='**/node_modules/**'
+  # Build scripts run without GITHUB_TOKEN; only the scan (the GitHub
+  # Advisory Database fallback) gets it.
+  env -u GITHUB_TOKEN cargo build --quiet --bin heimdall
   local scan=(cargo run --quiet --bin heimdall -- --no-color scan --fail-on none --fail-on-unknown-license)
   "${scan[@]}" dir:web --license-allow "$rust,$npm_only"
   "${scan[@]}" dir:docs/site --license-allow "$rust,$npm_only,$docs_build_only"

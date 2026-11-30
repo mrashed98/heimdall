@@ -173,7 +173,7 @@ pub fn summary(r: &ScanReport) -> String {
         CheckSource::Osv => "OSV",
         CheckSource::Ghsa => "the GitHub Advisory Database",
     };
-    let checked = if r.checked == 0 && !r.unverified.is_empty() {
+    let checked = if r.checked == 0 {
         "no package could be checked against an advisory database".to_string()
     } else {
         format!(
