@@ -65,8 +65,8 @@ runners only (amd64 or arm64).
 | `summary` | `true` | Add the report to the job summary. |
 | `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
 | `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
-| `github-token` | `github.token` | Used for the GitHub Advisory Database fallback, and to download the release binary from a private repository. |
-| `repository` | the action's own repository | `owner/name` that publishes the release binaries. Set it when the action is used locally (`uses: ./`). |
+| `github-token` | `github.token` | Used for the GitHub Advisory Database fallback when OSV is down. |
+| `repository` | the action's own repository | `owner/name` that publishes the release binaries; its releases must be public. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
 
 The step's `verdict` output is `pass`, `fail`, `unverified`, or `error` when
@@ -142,7 +142,9 @@ A Debian advisory (`DSA-`, `DLA-`) often fixes several CVEs and carries no
 severity. A scan reports it as one finding per CVE, named by the CVE and rated
 by that CVE's `DEBIAN-CVE-` record in OSV, with the advisory's fixed version.
 So, as with Trivy, ignoring one CVE leaves the advisory's other CVEs in force;
-naming the `DSA-` or `DLA-` id ignores all of them. A finding nothing rates
+naming the `DSA-` or `DLA-` id ignores all of them. When OSV also reports a
+CVE's `DEBIAN-CVE-` record itself (Debian 12 and later), it joins that CVE's
+finding, so the CVE is still reported once. A finding nothing rates
 stays `unknown`, which ranks between `medium` and `low`.
 
 ## Without the action

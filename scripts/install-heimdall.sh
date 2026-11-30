@@ -2,10 +2,10 @@
 # Download a heimdall release binary into DIR and check it against the
 # release's SHA256SUMS, for the GitHub Actions.
 #
-#   REPO=owner/name VERSION=v0.6.0|latest [GH_TOKEN=...] scripts/install-heimdall.sh DIR
+#   REPO=owner/name VERSION=v0.6.0|latest scripts/install-heimdall.sh DIR
 #
-# GH_TOKEN is needed only for a private repository. Linux runners only (the
-# release publishes heimdall-linux-amd64 and -arm64).
+# The repository's releases must be public. Linux runners only (the release
+# publishes heimdall-linux-amd64 and -arm64).
 set -euo pipefail
 dir="${1:?usage: install-heimdall.sh DIR}"
 : "${VERSION:=latest}"
@@ -28,15 +28,10 @@ fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-# The token goes to curl on stdin, not on its command line.
 fetch() {
   local url="$base/$1"
-  if [ -n "${GH_TOKEN:-}" ]; then
-    printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl -fsSL -K - -o "$tmp/$1" "$url"
-  else
-    curl -fsSL -o "$tmp/$1" "$url"
-  fi || {
-    echo "install-heimdall.sh: could not download $url; check the 'repository' and 'version' inputs (a private repository also needs a token that can read it)." >&2
+  curl -fsSL -o "$tmp/$1" "$url" || {
+    echo "install-heimdall.sh: could not download $url; check the 'repository' and 'version' inputs (the release must be public)." >&2
     exit 2
   }
 }

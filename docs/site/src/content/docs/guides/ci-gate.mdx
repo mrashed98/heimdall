@@ -53,7 +53,7 @@ jobs:
 | `fail-on` | `high` | Lowest severity that fails the build (`critical`, `high`, `medium`, `low`). |
 | `heimdall-url` | required | For example `http://heimdall.heimdall.svc:8080`. |
 | `api-key` | required | An ingest-scope key. Store it as a GitHub secret. |
-| `repository` | the action's own repository | `owner/name` that publishes the release binaries. Set it when the action is used locally (`uses: ./...`), where the default is empty. |
+| `repository` | the action's own repository | `owner/name` that publishes the release binaries; its releases must be public. Set it when the action is used locally (`uses: ./...`), where the default is empty. |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
 | `license-allow` | empty | Only these licenses pass (comma-separated SPDX ids or names, `*` wildcard). Empty allows any license not denied. |
 | `license-deny` | empty | These licenses fail the build, for example `GPL-*,AGPL-*`. |

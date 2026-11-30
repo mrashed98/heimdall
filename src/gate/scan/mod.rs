@@ -249,9 +249,11 @@ pub async fn scan(
 /// often fixes several CVEs. The `DEBIAN-CVE-` record of each CVE its
 /// `upstream` lists has that CVE's severity. So a scan reports a Debian
 /// advisory as one finding per CVE, named by the CVE, rated by its record,
-/// with the advisory's fix; ignoring one CVE then leaves the others. An
-/// advisory that lists no `DEBIAN-CVE-` record stays as it is, and a CVE
-/// whose record cannot be read in time is unknown.
+/// with the advisory's fix; ignoring one CVE then leaves the others. For
+/// newer releases OSV also reports the `DEBIAN-CVE-` record itself; it joins
+/// the finding for its CVE, so each CVE is reported once. An advisory that
+/// lists no `DEBIAN-CVE-` record stays as it is, and a CVE whose record
+/// cannot be read in time is unknown.
 async fn split_debian(
     clients: &GateClients,
     hits: Vec<Hit>,
@@ -275,49 +277,65 @@ async fn split_debian(
             wanted.push(id);
         }
     }
-    if wanted.is_empty() {
-        return hits;
-    }
-    let rated = fetch_records(&clients.osv, wanted, budget).await;
+    let rated = if wanted.is_empty() {
+        HashMap::new()
+    } else {
+        fetch_records(&clients.osv, wanted, budget).await
+    };
 
     let mut out: Vec<Hit> = Vec::new();
     for h in hits {
+        if h.advisory.starts_with("DEBIAN-CVE-") {
+            let debian_id = h.advisory.clone();
+            add_cve(&mut out, &h, debian_id, h.severity, None);
+            continue;
+        }
         let ids = debian_cves(&h);
         if ids.is_empty() {
             out.push(h);
             continue;
         }
         for debian_id in ids {
-            let cve = debian_id.trim_start_matches("DEBIAN-").to_string();
             let sev = rated
                 .get(&debian_id)
                 .map(severity::normalize)
                 .unwrap_or(Severity::Unknown);
-            match out
-                .iter_mut()
-                .find(|o| o.purl == h.purl && o.advisory == cve)
-            {
-                Some(o) => {
-                    o.severity = rated_max(o.severity, sev);
-                    if o.fixed.is_none() {
-                        o.fixed = h.fixed.clone();
-                    }
-                    if !o.oath_ids.contains(&h.advisory) {
-                        o.oath_ids.push(h.advisory.clone());
-                    }
-                }
-                None => out.push(Hit {
-                    advisory: cve.clone(),
-                    severity: sev,
-                    purl: h.purl.clone(),
-                    name_key: h.name_key.clone(),
-                    fixed: h.fixed.clone(),
-                    oath_ids: vec![cve, debian_id, h.advisory.clone()],
-                }),
-            }
+            add_cve(&mut out, &h, debian_id, sev, Some(&h.advisory));
         }
     }
     out
+}
+
+/// Add `debian_id`'s CVE on `h`'s package to `out`, or merge it into the
+/// finding already there: the higher rating, a fix if it had none, and
+/// `via` (the DSA/DLA that fixes it) among its names.
+fn add_cve(out: &mut Vec<Hit>, h: &Hit, debian_id: String, sev: Severity, via: Option<&str>) {
+    let cve = debian_id.trim_start_matches("DEBIAN-").to_string();
+    let names = std::iter::once(debian_id).chain(via.map(String::from));
+    match out
+        .iter_mut()
+        .find(|o| o.purl == h.purl && o.advisory == cve)
+    {
+        Some(o) => {
+            o.severity = rated_max(o.severity, sev);
+            if o.fixed.is_none() {
+                o.fixed = h.fixed.clone();
+            }
+            for name in names {
+                if !o.oath_ids.contains(&name) {
+                    o.oath_ids.push(name);
+                }
+            }
+        }
+        None => out.push(Hit {
+            advisory: cve.clone(),
+            severity: sev,
+            purl: h.purl.clone(),
+            name_key: h.name_key.clone(),
+            fixed: h.fixed.clone(),
+            oath_ids: std::iter::once(cve).chain(names).collect(),
+        }),
+    }
 }
 
 /// The higher of two severities, where unknown means "not rated" and gives
@@ -662,6 +680,75 @@ mod tests {
         // Naming the advisory ignores every CVE it fixes.
         o.ignore = ignore("DSA-1-1");
         assert_eq!(debian_scan(&o).await.verdict, Verdict::Pass);
+    }
+
+    /// Debian 12 style: OSV also returns the DEBIAN-CVE record as a hit,
+    /// before and after the DSA that fixes it.
+    async fn osv_with_debian_cve_hits(cve_first: bool) -> MockServer {
+        let server = MockServer::start().await;
+        let modified = "2026-05-01T00:00:00Z";
+        let mut vulns = vec![
+            json!({"id": "DSA-3-1", "modified": modified}),
+            json!({"id": "DEBIAN-CVE-2026-9", "modified": modified}),
+        ];
+        if cve_first {
+            vulns.reverse();
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/querybatch"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"results": [{"vulns": vulns}]})),
+            )
+            .mount(&server)
+            .await;
+        let affected = json!([{"package": {"ecosystem": "Debian:12", "name": "openssl"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.0.11-1~deb12u2"}]}]}]);
+        let records = [
+            json!({"id": "DSA-3-1", "modified": modified,
+                   "upstream": ["CVE-2026-9", "DEBIAN-CVE-2026-9"], "affected": affected}),
+            json!({"id": "DEBIAN-CVE-2026-9", "modified": modified, "affected": affected,
+                   "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:H"}]}),
+        ];
+        for rec in records {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/vulns/{}", rec["id"].as_str().unwrap())))
+                .respond_with(ResponseTemplate::new(200).set_body_json(rec))
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    #[tokio::test]
+    async fn a_debian_cve_record_hit_joins_its_cve_finding() {
+        let doc = json!({"bomFormat": "CycloneDX", "components": [
+            {"purl": "pkg:deb/debian/openssl@3.0.11-1~deb12u1?distro=debian-12"}
+        ]});
+        let sbom = crate::ingest::sbom::parse(doc.to_string().as_bytes()).unwrap();
+        let target = ScanTarget::Image("debian:12".into());
+        for cve_first in [false, true] {
+            let osv = osv_with_debian_cve_hits(cve_first).await;
+            let mut o = opts(Some(Severity::High));
+            let r = scan(&clients(&osv), &target, &sbom, &o, day("2026-11-30"))
+                .await
+                .unwrap();
+            let got: Vec<(&str, Severity)> = r
+                .findings
+                .iter()
+                .map(|f| (f.advisory.as_str(), f.severity))
+                .collect();
+            assert_eq!(
+                got,
+                vec![("CVE-2026-9", Severity::High)],
+                "cve_first={cve_first}"
+            );
+            assert_eq!(r.findings[0].fixed.as_deref(), Some("3.0.11-1~deb12u2"));
+            o.ignore = ignore("CVE-2026-9");
+            let r = scan(&clients(&osv), &target, &sbom, &o, day("2026-11-30"))
+                .await
+                .unwrap();
+            assert_eq!(r.verdict, Verdict::Pass, "cve_first={cve_first}");
+        }
     }
 
     #[test]

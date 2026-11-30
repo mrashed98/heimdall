@@ -164,7 +164,7 @@ fn spdx_alias(name: &str) -> Option<&'static str> {
 }
 
 const ALIASES: &[(&[&str], &str)] = &[
-    (&["mit", "mitlicense", "mitx11", "x11", "expat"], "MIT"),
+    (&["mit", "mitlicense", "mitx11", "expat"], "MIT"),
     (
         &[
             "apache2",
@@ -182,6 +182,7 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv2",
+            "gpl20",
             "gpl2",
             "gnugplv2",
             "gnugeneralpubliclicensev2",
@@ -194,6 +195,7 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv2+",
+            "gpl20+",
             "gpl2+",
             "gnugeneralpubliclicensev2orlater",
             "gnugeneralpubliclicensev2orlatergplv2+",
@@ -203,6 +205,7 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv3",
+            "gpl30",
             "gpl3",
             "gnugplv3",
             "gnugeneralpubliclicensev3",
@@ -215,6 +218,7 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "gplv3+",
+            "gpl30+",
             "gpl3+",
             "gnugeneralpubliclicensev3orlater",
             "gnugeneralpubliclicensev3orlatergplv3+",
@@ -229,23 +233,25 @@ const ALIASES: &[(&[&str], &str)] = &[
     (
         &[
             "lgplv3",
+            "lgpl30",
             "lgpl3",
             "gnulessergeneralpubliclicensev3",
             "gnulessergeneralpubliclicensev30",
         ],
         "LGPL-3.0-only",
     ),
-    (&["lgplv3+", "lgpl3+"], "LGPL-3.0-or-later"),
+    (&["lgplv3+", "lgpl3+", "lgpl30+"], "LGPL-3.0-or-later"),
     (
         &[
             "agplv3",
+            "agpl30",
             "agpl3",
             "gnuafferogeneralpubliclicensev3",
             "gnuafferogeneralpubliclicensev30",
         ],
         "AGPL-3.0-only",
     ),
-    (&["agplv3+", "agpl3+"], "AGPL-3.0-or-later"),
+    (&["agplv3+", "agpl3+", "agpl30+"], "AGPL-3.0-or-later"),
     (
         &["bsd2clause", "simplifiedbsd", "freebsd", "bsd2"],
         "BSD-2-Clause",
@@ -556,6 +562,29 @@ mod tests {
         // A name that could mean several versions stays as written.
         assert_eq!(policy(&[], &["GPL-*"]).check(&l(&["GPL"])), None);
         assert_eq!(spdx_alias("LGPLv2.1"), Some("LGPL-2.1-only"));
+        // Deprecated SPDX ids match their current ones.
+        for (old, id) in [
+            ("GPL-2.0", "GPL-2.0-only"),
+            ("GPL-2.0+", "GPL-2.0-or-later"),
+            ("GPL-3.0", "GPL-3.0-only"),
+            ("GPL-3.0+", "GPL-3.0-or-later"),
+            ("LGPL-2.1", "LGPL-2.1-only"),
+            ("LGPL-3.0", "LGPL-3.0-only"),
+            ("LGPL-3.0+", "LGPL-3.0-or-later"),
+            ("AGPL-3.0", "AGPL-3.0-only"),
+            ("AGPL-3.0+", "AGPL-3.0-or-later"),
+        ] {
+            assert_eq!(
+                policy(&[], &[id]).check(&l(&[old])),
+                Some(LicenseReason::Denied),
+                "{old}"
+            );
+        }
+        // X11 is its own SPDX license, not MIT.
+        assert_eq!(
+            policy(&["MIT"], &[]).check(&l(&["X11"])),
+            Some(LicenseReason::NotAllowed)
+        );
     }
 
     #[test]

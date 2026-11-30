@@ -43,7 +43,6 @@ runs:
       env:
         VERSION: ${{ inputs.version }}
         REPO: ${{ inputs.repository }}
-        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         root="$GITHUB_ACTION_PATH/../../.."

@@ -48,10 +48,10 @@ inputs:
     description: Fail the step when the verdict is unverified (the advisory databases could not answer for some packages). A scan that could not run fails the step whatever this says.
     default: "true"
   github-token:
-    description: Token for the GitHub Advisory Database fallback when OSV is down, and to download the release binary from a private repository.
+    description: Token for the GitHub Advisory Database fallback when OSV is down.
     default: ${{ github.token }}
   repository:
-    description: GitHub repository (owner/name) that publishes the heimdall release binaries.
+    description: GitHub repository (owner/name) that publishes the heimdall release binaries; its releases must be public.
     default: ${{ github.action_repository }}
   version:
     description: Heimdall release to download (a tag such as v0.6.0, or latest).
@@ -68,7 +68,6 @@ runs:
       env:
         VERSION: ${{ inputs.version }}
         REPO: ${{ inputs.repository }}
-        GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
         "$GITHUB_ACTION_PATH/scripts/install-heimdall.sh" "$RUNNER_TEMP/heimdall-bin"
