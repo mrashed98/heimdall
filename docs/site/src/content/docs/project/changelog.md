@@ -11,6 +11,8 @@ binaries, checksums, container image tags and the Helm chart of each version.
 
 ## Unreleased
 
+## 0.6.0
+
 - **Licenses.** Heimdall keeps the licenses each component's SBOM declares
   (SPDX id, else name, else the whole expression). The service Components
   tab and Find a component show them, or "unknown" when an SBOM gave none,
