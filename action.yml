@@ -1,0 +1,124 @@
+name: Heimdall scan
+description: Scan a container image or a directory for vulnerabilities (OSV) and license policy violations, without a Heimdall server. A replacement for trivy-action.
+author: Heimdall
+branding:
+  icon: shield
+  color: blue
+inputs:
+  image-ref:
+    description: Container image to scan, e.g. ghcr.io/org/app:1.2.3. Read from the local Docker daemon when it has the image, else from the registry.
+    default: ""
+  scan-ref:
+    description: Directory to scan when image-ref and sbom are empty.
+    default: "."
+  sbom:
+    description: Check this CycloneDX JSON SBOM instead of running syft.
+    default: ""
+  fail-on:
+    description: Lowest severity that fails the build (critical, high, medium, low, unknown), or none to only report.
+    default: high
+  ignore-unfixed:
+    description: Leave out vulnerabilities that have no fixed version yet.
+    default: "false"
+  ignore-file:
+    description: Advisory ids to ignore, one per line, optionally followed by exp:YYYY-MM-DD (the .trivyignore format). Used only when the file exists.
+    default: .trivyignore
+  license-allow:
+    description: Only these licenses pass (comma-separated SPDX ids or names, `*` wildcard). Empty allows any license not denied.
+    default: ""
+  license-deny:
+    description: These licenses fail the build, e.g. "GPL-*,AGPL-*".
+    default: ""
+  fail-on-unknown-license:
+    description: Fail when the SBOM lists no license for a component.
+    default: "false"
+  sarif-file:
+    description: Write SARIF here (for github/codeql-action/upload-sarif). Empty writes none.
+    default: ""
+  json-file:
+    description: Write the full report as JSON here. Empty writes none.
+    default: ""
+  summary:
+    description: Add the report to the job summary.
+    default: "true"
+  fail-build:
+    description: Exit non-zero when the scan fails. Set to false to report only (like trivy-action's exit-code 0).
+    default: "true"
+  github-token:
+    description: Token for the GitHub Advisory Database fallback when OSV is down, and for downloading the release.
+    default: ${{ github.token }}
+  repository:
+    description: GitHub repository (owner/name) that publishes the heimdall release binaries.
+    default: ${{ github.action_repository }}
+  version:
+    description: Heimdall release to download (a tag such as v0.6.0, or latest).
+    default: latest
+outputs:
+  verdict:
+    description: pass, fail or unverified.
+    value: ${{ steps.scan.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - name: Install heimdall and syft
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        REPO: ${{ inputs.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        "$GITHUB_ACTION_PATH/scripts/install-heimdall.sh" "$RUNNER_TEMP/heimdall-bin"
+        "$GITHUB_ACTION_PATH/scripts/install-syft.sh" "$RUNNER_TEMP/syft-bin"
+        echo "$RUNNER_TEMP/heimdall-bin" >> "$GITHUB_PATH"
+        echo "$RUNNER_TEMP/syft-bin" >> "$GITHUB_PATH"
+
+    - name: Heimdall scan
+      id: scan
+      shell: bash
+      env:
+        IMAGE_REF: ${{ inputs.image-ref }}
+        SCAN_REF: ${{ inputs.scan-ref }}
+        SBOM: ${{ inputs.sbom }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        IGNORE_FILE: ${{ inputs.ignore-file }}
+        LICENSE_ALLOW: ${{ inputs.license-allow }}
+        LICENSE_DENY: ${{ inputs.license-deny }}
+        FAIL_ON_UNKNOWN_LICENSE: ${{ inputs.fail-on-unknown-license }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+        JSON_FILE: ${{ inputs.json-file }}
+        SUMMARY: ${{ inputs.summary }}
+        FAIL_BUILD: ${{ inputs.fail-build }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        SYFT_CHECK_FOR_APP_UPDATE: "false"
+      # Exit 0 pass, 1 fail, 2 unverified or the scan could not run.
+      run: |
+        set -uo pipefail
+        args=(--fail-on "$FAIL_ON")
+        if [ -n "$SBOM" ]; then
+          args+=(--sbom "$SBOM")
+        elif [ -n "$IMAGE_REF" ]; then
+          args+=("$IMAGE_REF")
+        else
+          args+=("dir:$SCAN_REF")
+        fi
+        [ "$IGNORE_UNFIXED" = "true" ] && args+=(--ignore-unfixed)
+        [ -n "$IGNORE_FILE" ] && [ -f "$IGNORE_FILE" ] && args+=(--ignore-file "$IGNORE_FILE")
+        [ -n "$LICENSE_ALLOW" ] && args+=(--license-allow "$LICENSE_ALLOW")
+        [ -n "$LICENSE_DENY" ] && args+=(--license-deny "$LICENSE_DENY")
+        [ "$FAIL_ON_UNKNOWN_LICENSE" = "true" ] && args+=(--fail-on-unknown-license)
+        [ -n "$SARIF_FILE" ] && args+=(--sarif "$SARIF_FILE")
+        [ -n "$JSON_FILE" ] && args+=(--json "$JSON_FILE")
+        [ "$SUMMARY" = "true" ] && args+=(--summary "$GITHUB_STEP_SUMMARY")
+        heimdall scan "${args[@]}"
+        code=$?
+        case "$code" in
+          0) echo "verdict=pass" >> "$GITHUB_OUTPUT" ;;
+          1) echo "verdict=fail" >> "$GITHUB_OUTPUT" ;;
+          *) echo "verdict=unverified" >> "$GITHUB_OUTPUT" ;;
+        esac
+        if [ "$FAIL_BUILD" != "true" ] && [ "$code" -eq 1 ]; then
+          exit 0
+        fi
+        exit "$code"

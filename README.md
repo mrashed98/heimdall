@@ -24,7 +24,8 @@ It does four things:
    repos, Terraform registries, the Go proxy and npm, and tells you about
    major releases, fixes for CVEs you are exposed to, and end of support.
 4. **Blocks bad builds.** `heimdall gate` (Hofund) fails a CI build when it
-   finds vulnerabilities, using the same data.
+   finds vulnerabilities or a license your policy rejects, using the same
+   data. `heimdall scan` does the same with no server, in place of Trivy.
 
 Alerts go to Microsoft Teams, Slack, Discord, Mattermost, Telegram, PagerDuty,
 Prometheus Alertmanager, Jira, a generic webhook or email, routed per realm and severity,
@@ -430,6 +431,23 @@ it; removing it or setting it empty deletes the key at the next start), and
 yourself, then remove the variable. Keys are stored as
 SHA-256 hashes ([ADR 0004](docs/adr/0004-sha256-api-keys.md)).
 
+## GitHub Action: scan without a server
+
+The action at the root of this repository scans an image or a directory with
+syft, checks it against OSV and a license policy, and fails the build. It needs
+no Heimdall server, so it runs on GitHub-hosted runners and replaces
+trivy-action. Inputs, the trivy-action mapping and the license rules are in
+the [scan guide](https://mrashed98.github.io/heimdall/guides/ci-scan/).
+
+```yaml
+      - uses: mrashed98/heimdall@v0.6.0
+        with:
+          image-ref: ghcr.io/acme/api:${{ github.sha }}
+          fail-on: high
+          license-deny: GPL-*,AGPL-*
+          sarif-file: heimdall.sarif
+```
+
 ## GitHub Action (Hofund gate)
 
 `.github/actions/gate` is a composite action for **self-hosted runners** that
@@ -449,6 +467,9 @@ and `GITHUB_EVENT_PATH`. Linux runners only.
 | `api-key` | required | An ingest-scope key (store it as a GitHub secret). |
 | `repository` | the action's own repo | `owner/name` that publishes the release binaries. Set it when the action is used locally (`uses: ./...`) and the default is empty. |
 | `version` | `latest` | Release tag of the binary to download. |
+| `license-allow` | empty | Only these licenses pass (comma-separated, `*` wildcard). |
+| `license-deny` | empty | These licenses fail the build, e.g. `GPL-*,AGPL-*`. |
+| `fail-on-unknown-license` | `false` | A component with no license data fails the build. |
 
 ```yaml
 jobs:

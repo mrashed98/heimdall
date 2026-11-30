@@ -59,7 +59,7 @@ pub async fn run(client: &Client, syft: &Path, max: usize) -> anyhow::Result<Sca
 }
 
 async fn scan_one(client: &Client, syft: &Path, item: &Pending) -> anyhow::Result<()> {
-    let sbom = run_syft(syft, &item.image_ref).await?;
+    let sbom = run_syft(syft, &format!("registry:{}", item.image_ref)).await?;
     let path = format!(
         "/api/v1/ingest/image/{}?image_ref={}",
         Client::encode_segment(&item.digest),
@@ -82,12 +82,14 @@ async fn report_failure(client: &Client, item: &Pending, error: &str) -> anyhow:
     Ok(())
 }
 
-/// Run syft and return its stdout (the CycloneDX JSON). DOCKER_CONFIG and
-/// the rest of the environment are inherited for registry credentials.
-async fn run_syft(syft: &Path, image_ref: &str) -> anyhow::Result<Vec<u8>> {
+/// Run syft on `source` (`registry:REF`, `dir:PATH`, ...) and return its
+/// stdout (the CycloneDX JSON). DOCKER_CONFIG and the rest of the
+/// environment are inherited for registry credentials.
+pub async fn run_syft(syft: &Path, source: &str) -> anyhow::Result<Vec<u8>> {
     let child = Command::new(syft)
-        .arg(format!("registry:{image_ref}"))
+        .arg(source)
         .args(["-o", "cyclonedx-json"])
+        .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

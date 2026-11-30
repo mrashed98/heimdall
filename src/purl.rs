@@ -74,12 +74,14 @@ pub fn osv_package(purl: &str) -> Option<OsvPackage> {
     })
 }
 
-/// `debian-12` -> `Debian:12`; `ubuntu-24.04` -> `Ubuntu:24.04:LTS`.
+/// `debian-12` -> `Debian:12`; `ubuntu-24.04` -> `Ubuntu:24.04:LTS`. OSV
+/// names Debian releases by major version only, so `debian-10.6` (syft reads
+/// the point release from some images) is `Debian:10`.
 fn deb_ecosystem(namespace: &str, distro: Option<&str>) -> Option<String> {
     let release = distro.and_then(|d| d.split_once('-')).map(|(_, r)| r);
     match namespace {
         "debian" => Some(match release {
-            Some(r) => format!("Debian:{r}"),
+            Some(r) => format!("Debian:{}", r.split('.').next().unwrap_or(r)),
             None => "Debian".to_string(),
         }),
         "ubuntu" => {
@@ -127,6 +129,13 @@ mod tests {
             (p.ecosystem.as_str(), p.name.as_str(), p.version.as_str()),
             ("Debian:12", "openssl", "3.0.11-1~deb12u2")
         );
+    }
+    #[test]
+    fn debian_point_release_maps_to_major() {
+        let p =
+            osv_package("pkg:deb/debian/openssl@1.1.1d-0+deb10u3?arch=arm64&distro=debian-10.6")
+                .unwrap();
+        assert_eq!(p.ecosystem, "Debian:10");
     }
     #[test]
     fn debian_upstream_with_parenthesised_version_is_stripped() {

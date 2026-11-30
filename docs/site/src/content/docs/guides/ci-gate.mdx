@@ -1,6 +1,6 @@
 ---
 title: CI gate with GitHub Actions
-description: Block builds that carry vulnerabilities, using the Hofund composite action, with monorepo and self-hosted runner notes.
+description: Block builds that carry vulnerabilities or licenses your policy rejects, using the Hofund composite action, with monorepo and self-hosted runner notes.
 ---
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -8,6 +8,10 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 Hofund is the CI gate. It uploads an SBOM to Heimdall, which ingests it, checks
 every component against OSV live, applies your oaths and answers **pass**,
 **fail** or **unverified**. The answer is synchronous: there is no polling.
+It can also fail the build on licenses, checked on the same SBOM.
+
+To scan without a server (GitHub-hosted runners, or in place of
+trivy-action), see [Scanning in CI without a server](/heimdall/guides/ci-scan/).
 
 ## Requirements
 
@@ -51,6 +55,14 @@ jobs:
 | `api-key` | required | An ingest-scope key. Store it as a GitHub secret. |
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries. Set it when the action is used locally (`uses: ./...`), where the default is empty. |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
+| `license-allow` | empty | Only these licenses pass (comma-separated SPDX ids or names, `*` wildcard). Empty allows any license not denied. |
+| `license-deny` | empty | These licenses fail the build, for example `GPL-*,AGPL-*`. |
+| `fail-on-unknown-license` | `false` | A component the SBOM lists no license for fails the build. |
+
+The license policy works as in the
+[server-less scan](/heimdall/guides/ci-scan/#license-policy). The `heimdall`
+CLI applies it to the SBOM it uploads, so it needs no server setting, and a
+violation fails the build even when Heimdall answers pass or unverified.
 
 <Aside type="tip">
 Pin the action to a release tag (`@v0.6.0`) and keep the URL in a repository
@@ -105,7 +117,7 @@ Set `HEIMDALL_URL` and `HEIMDALL_API_KEY` first. Outside GitHub Actions also pas
 | Code | Meaning |
 |---|---|
 | `0` | Pass: nothing at or above `--fail-on` outside an active oath. |
-| `1` | Vulnerabilities found. A table of advisories is printed, ending in `verdict: FAIL`. |
+| `1` | Vulnerabilities found, or a license the policy rejects. A table of advisories (and of license violations) is printed, ending in `verdict: FAIL`. |
 | `2` | Could not verify: Heimdall is unreachable, a bad response or input, or neither OSV nor the GitHub Advisory Database could answer for some components. There is no silent pass. |
 
 An unoathed finding at or above `--fail-on` always wins, so the gate exits `1`

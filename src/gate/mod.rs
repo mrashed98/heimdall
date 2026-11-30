@@ -4,8 +4,10 @@
 //!
 //! - this file: the route, the decision and the CLI helpers.
 //! - `lookup`: asking OSV and the GitHub Advisory Database.
+//! - `scan`: the same check without a server (`heimdall scan`).
 
 mod lookup;
+pub mod scan;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -23,12 +25,13 @@ use sqlx::PgPool;
 use crate::auth::{require, Authed, Scope};
 use crate::error::ApiError;
 use crate::ingest::api::{ingest_sbom_inner, SbomQuery, UploadSlot, BODY_LIMIT};
+use crate::license::LicenseViolation;
 use crate::model::Severity;
 use crate::purl::{name_key, OsvPackage};
 use crate::vuln::ghsa::GhsaClient;
 use crate::vuln::osv::OsvClient;
 use crate::{oath, AppState};
-use lookup::{checkable, ghsa_hits, osv_hits};
+use lookup::{checkable, ghsa_hits, load_stored, osv_hits};
 
 /// The whole gate answers within this, so a CI job never hangs on us.
 const TOTAL_BUDGET: Duration = Duration::from_secs(60);
@@ -69,6 +72,21 @@ pub struct GateResponse {
     pub findings: Vec<GateFinding>,
     /// Purls nothing could vouch for (OSV down, GHSA does not cover them).
     pub unverified: Vec<String>,
+    /// Components whose license the CLI's `--license-*` policy rejects. The
+    /// CLI checks them on its own SBOM; the server never sets this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licenses: Vec<LicenseViolation>,
+}
+
+impl GateResponse {
+    /// Add the license policy's verdict: any violation fails the build.
+    pub fn with_licenses(mut self, licenses: Vec<LicenseViolation>) -> GateResponse {
+        if !licenses.is_empty() {
+            self.verdict = Verdict::Fail;
+        }
+        self.licenses = licenses;
+        self
+    }
 }
 
 /// Same as the `/ingest/sbom` query, plus the severity that fails the build.
@@ -156,7 +174,8 @@ pub async fn run(
         Ok(Ok(all)) => {
             // OSV has answered: from here on its hits are kept whatever fails.
             let left = clients.total_budget.saturating_sub(started.elapsed());
-            let (hits, unverified) = osv_hits(pool, &clients.osv, &checked, &all, left).await?;
+            let stored = load_stored(pool, &all).await?;
+            let (hits, unverified, _) = osv_hits(&stored, &clients.osv, &checked, &all, left).await;
             (CheckSource::Osv, hits, unverified)
         }
         failed => {
@@ -166,7 +185,8 @@ pub async fn run(
             };
             tracing::warn!("gate: osv {why}; falling back to the github advisory db");
             let left = clients.total_budget.saturating_sub(started.elapsed());
-            let (hits, unverified) = ghsa_hits(pool, clients.ghsa.as_ref(), &checked, left).await?;
+            let (hits, unverified) =
+                ghsa_hits(Some(pool), clients.ghsa.as_ref(), &checked, left).await?;
             (CheckSource::Ghsa, hits, unverified)
         }
     };
@@ -196,6 +216,7 @@ pub async fn run(
         source,
         findings,
         unverified,
+        licenses: Vec::new(),
     })
 }
 
@@ -835,6 +856,38 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn license_violation_fails_a_passing_or_unverified_gate() {
+        use crate::license::LicenseReason;
+        let v = LicenseViolation {
+            purl: NPM.into(),
+            licenses: vec!["GPL-3.0-only".into()],
+            reason: LicenseReason::Denied,
+            locations: vec![],
+        };
+        for before in [Verdict::Pass, Verdict::Unverified, Verdict::Fail] {
+            let r = GateResponse {
+                verdict: before,
+                source: CheckSource::Osv,
+                findings: vec![],
+                unverified: vec![],
+                licenses: vec![],
+            };
+            assert_eq!(r.clone().with_licenses(vec![]).verdict, before);
+            assert_eq!(r.with_licenses(vec![v.clone()]).verdict, Verdict::Fail);
+        }
+    }
+
+    #[test]
+    fn server_answer_without_licenses_still_parses() {
+        let r: GateResponse = serde_json::from_value(serde_json::json!({
+            "verdict": "pass", "source": "osv", "findings": [], "unverified": []
+        }))
+        .unwrap();
+        assert!(r.licenses.is_empty());
+        assert!(serde_json::to_value(&r).unwrap().get("licenses").is_none());
     }
 
     #[test]

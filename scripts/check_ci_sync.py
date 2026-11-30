@@ -29,6 +29,8 @@ WORKFLOWS = ["ci.yml", "docs.yml"]
 SETUP_RUNS = [
     re.compile(r"npm ci"),
     re.compile(r'python3 -c "import yaml" \|\| \(sudo apt-get update && sudo apt-get install -y python3-yaml\)'),
+    re.compile(r'scripts/install-syft\.sh "\$RUNNER_TEMP/syft"\n'
+               r'echo "\$RUNNER_TEMP/syft" >> "\$GITHUB_PATH"'),
     re.compile(r'curl -sSfL "\S*kubeconform\S*" -o kubeconform\.tar\.gz\n'
                r"tar -xzf kubeconform\.tar\.gz kubeconform\n"
                r"sudo install kubeconform /usr/local/bin/kubeconform"),

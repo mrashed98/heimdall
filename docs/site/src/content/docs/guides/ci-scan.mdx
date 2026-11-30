@@ -1,0 +1,147 @@
+---
+title: Scanning in CI without a server
+description: Replace trivy-action with the Heimdall scan action. Scan an image or a directory for vulnerabilities and license policy violations, get SARIF for code scanning, and fail the build, with no Heimdall server.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`heimdall scan` checks an image or a directory in CI on its own: syft lists the
+packages, OSV answers for each one (the GitHub Advisory Database when OSV is
+down), a license policy is applied, and the command exits **pass**, **fail** or
+**unverified**. No Heimdall server, database or API key is involved, so it runs
+on GitHub-hosted runners too.
+
+Use it where you would use `aquasecurity/trivy-action`. When you also run a
+Heimdall server, the [CI gate](/heimdall/guides/ci-gate/) adds oaths and
+records the service's inventory; both take the same license policy.
+
+## Using the action
+
+The action is at the root of the repository:
+
+```yaml
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # only for the SARIF upload
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mrashed98/heimdall@v0.6.0
+        with:
+          image-ref: ghcr.io/acme/api:${{ github.sha }}
+          fail-on: high
+          license-deny: GPL-*,AGPL-*
+          sarif-file: heimdall.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: heimdall.sarif
+```
+
+It downloads the `heimdall` release binary and a pinned, checksum-verified
+syft, runs `heimdall scan`, and adds the report to the job summary. Linux
+runners only (amd64 or arm64).
+
+### Inputs
+
+| Input | Default | Meaning |
+|---|---|---|
+| `image-ref` | empty | Image to scan. Read from the local Docker daemon when it has the image, else from the registry. |
+| `scan-ref` | `.` | Directory to scan when `image-ref` and `sbom` are empty. |
+| `sbom` | empty | Check this CycloneDX JSON SBOM instead of running syft. |
+| `fail-on` | `high` | Lowest severity that fails the build (`critical`, `high`, `medium`, `low`, `unknown`), or `none` to only report vulnerabilities. |
+| `ignore-unfixed` | `false` | Leave out vulnerabilities with no fixed version yet. |
+| `ignore-file` | `.trivyignore` | Advisory ids to ignore. Used only when the file exists. |
+| `license-allow` | empty | Only these licenses pass. Empty allows any license not denied. |
+| `license-deny` | empty | These licenses fail the build. |
+| `fail-on-unknown-license` | `false` | A component with no license data fails the build. |
+| `sarif-file` | empty | Write SARIF 2.1.0 here. |
+| `json-file` | empty | Write the full report as JSON here. |
+| `summary` | `true` | Add the report to the job summary. |
+| `fail-build` | `true` | `false` reports a failing scan without failing the step. An unverified scan, or one that could not run, still fails it. |
+| `github-token` | `github.token` | Used for the GitHub Advisory Database fallback and to download the release. |
+| `repository` | the action's own repository | `owner/name` that publishes the release binaries. Set it when the action is used locally (`uses: ./`). |
+| `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
+
+The step's `verdict` output is `pass`, `fail` or `unverified`.
+
+### Coming from trivy-action
+
+| trivy-action | Heimdall scan action |
+|---|---|
+| `image-ref` | `image-ref` |
+| `scan-type: fs` and `scan-ref` | `scan-ref` |
+| `severity` and `exit-code: 1` | `fail-on` (the lowest severity that fails) |
+| `exit-code: 0` | `fail-build: false` |
+| `ignore-unfixed` | `ignore-unfixed` |
+| `trivyignores` / `.trivyignore` | `ignore-file` (same file format) |
+| `format: sarif` and `output` | `sarif-file` |
+| `scanners: license` | `license-allow`, `license-deny` |
+
+## License policy
+
+A pattern is an SPDX id or a license name, compared without regard to case,
+where `*` matches anything: `GPL-*` matches `GPL-2.0-only` and
+`GPL-3.0-or-later`, but not `LGPL-2.1-only`. Patterns are comma-separated.
+
+- With `license-deny` only, every license passes except the denied ones.
+- With `license-allow`, a license must match it, and must not be denied.
+- Each license the SBOM lists for a package is checked. An SPDX expression
+  passes when one choice it offers does: `MIT OR GPL-2.0-only` passes a
+  `GPL-*` deny list, `MIT AND GPL-2.0-only` does not.
+- `Apache-2.0 WITH LLVM-exception` matches a pattern for either the whole
+  text or `Apache-2.0`.
+- A package with no license data passes, unless `fail-on-unknown-license` is set.
+
+Any violation fails the build, whatever `fail-on` says. Licenses come from
+syft, which reads them from lockfiles, package metadata and OS package
+databases.
+
+<Aside type="note">
+syft leaves out npm `devDependencies` by default. When a bundler ships them
+(a Vite or webpack front end), set `SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES: "true"`
+in the job's `env`.
+</Aside>
+
+## Ignore file
+
+The `.trivyignore` format: one advisory id per line, `#` starts a comment,
+and `exp:YYYY-MM-DD` ends the ignore on that date.
+
+```text
+# Not reachable: we never parse untrusted TIFFs.
+CVE-2026-1234 exp:2027-03-01
+GHSA-xxxx-yyyy-zzzz
+```
+
+An id matches the advisory or any of its aliases. For Debian advisories
+(`DSA-`, `DLA-`), the CVE ids they fix count as aliases. Ignored findings stay
+in the report, marked ignored, and never fail the build.
+
+## Severities
+
+OSV's records give the severity. Debian's advisories carry none, so a scan
+reads the record of each CVE they fix and takes the highest. A finding nothing
+rates stays `unknown`, which ranks between `medium` and `low`.
+
+## Without the action
+
+```bash
+heimdall scan alpine:3.20 --fail-on high --license-deny 'GPL-*,AGPL-*'
+heimdall scan dir:. --sarif heimdall.sarif --summary "$GITHUB_STEP_SUMMARY"
+heimdall scan --sbom sbom.json --fail-on none --license-allow MIT,Apache-2.0
+```
+
+syft must be on `PATH` (or pass `--syft PATH`) unless you give `--sbom`. Set
+`GITHUB_TOKEN` to allow the GitHub Advisory Database fallback. See the
+[CLI reference](/heimdall/reference/cli/#heimdall-scan).
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Pass. |
+| `1` | A vulnerability at or above `--fail-on` that is not ignored, or a license violation. |
+| `2` | Unverified (neither OSV nor the GitHub Advisory Database could answer for some packages, and `--fail-on` is not `none`), or the scan could not run. |

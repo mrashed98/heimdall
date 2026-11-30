@@ -8,6 +8,8 @@ pub struct SbomComponent {
     pub purl: String,
     pub cpes: Vec<String>,
     pub licenses: Vec<String>,
+    /// Files the component was found in (syft's `syft:location:*:path`).
+    pub locations: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,15 +117,18 @@ fn collect(list: &[Component], out: &mut Vec<SbomComponent>, skipped: &mut usize
             Some(purl) => {
                 let cpes = component_cpes(c);
                 let licenses = component_licenses(c);
+                let locations = component_locations(c);
                 match out.iter_mut().find(|e| e.purl == purl) {
                     Some(existing) => {
                         push_new(&mut existing.cpes, cpes);
                         push_new(&mut existing.licenses, licenses);
+                        push_new(&mut existing.locations, locations);
                     }
                     None => out.push(SbomComponent {
                         purl: purl.to_string(),
                         cpes,
                         licenses,
+                        locations,
                     }),
                 }
             }
@@ -163,6 +168,25 @@ fn component_licenses(c: &Component) -> Vec<String> {
     let mut licenses = Vec::new();
     push_new(&mut licenses, found);
     licenses
+}
+
+/// Paths syft found the component in, from `syft:location:<n>:path`.
+fn component_locations(c: &Component) -> Vec<String> {
+    let mut out = Vec::new();
+    push_new(
+        &mut out,
+        c.properties
+            .iter()
+            .filter(|p| {
+                p.name.as_deref().is_some_and(|n| {
+                    n.strip_prefix("syft:location:")
+                        .is_some_and(|rest| rest.ends_with(":path"))
+                })
+            })
+            .filter_map(|p| p.value.clone())
+            .filter(|v| !v.is_empty()),
+    );
+    out
 }
 
 fn component_cpes(c: &Component) -> Vec<String> {
@@ -312,6 +336,24 @@ mod tests {
         let s = parse(json).unwrap();
         assert_eq!(s.components.len(), 1);
         assert_eq!(s.components[0].licenses, vec!["MIT", "GPL-3.0-only"]);
+    }
+
+    #[test]
+    fn syft_location_paths_are_kept_and_merged() {
+        let json = br#"{"bomFormat":"CycloneDX","components":[
+            {"purl":"pkg:npm/a@1","properties":[
+                {"name":"syft:location:0:path","value":"/package-lock.json"},
+                {"name":"syft:location:0:layerID","value":"sha256:abc"},
+                {"name":"syft:package:foundBy","value":"javascript-lock-cataloger"}]},
+            {"purl":"pkg:npm/a@1","properties":[
+                {"name":"syft:location:1:path","value":"/app/package-lock.json"},
+                {"name":"syft:location:0:path","value":"/package-lock.json"}]}
+        ]}"#;
+        let s = parse(json).unwrap();
+        assert_eq!(
+            s.components[0].locations,
+            vec!["/package-lock.json", "/app/package-lock.json"]
+        );
     }
 
     #[test]

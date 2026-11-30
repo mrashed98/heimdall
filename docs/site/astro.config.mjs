@@ -54,6 +54,7 @@ export default defineConfig({
             { slug: 'guides/web-ui' },
             { slug: 'guides/sign-in-access-control' },
             { slug: 'guides/ci-gate' },
+            { slug: 'guides/ci-scan' },
             { slug: 'guides/oaths' },
             { slug: 'guides/alert-channels' },
             { slug: 'guides/teams' },
