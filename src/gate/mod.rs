@@ -114,17 +114,22 @@ pub struct GateClients {
 }
 
 impl GateClients {
-    pub fn from_state(state: &AppState) -> GateClients {
+    /// The GHSA fallback is there when `GITHUB_TOKEN` is set.
+    pub fn new(http: reqwest::Client, osv_budget: Duration, total_budget: Duration) -> GateClients {
         let ghsa = std::env::var("GITHUB_TOKEN")
             .ok()
             .filter(|t| !t.is_empty())
-            .map(|t| GhsaClient::new(state.http.clone(), t));
+            .map(|t| GhsaClient::new(http.clone(), t));
         GateClients {
-            osv: OsvClient::new(state.http.clone()),
+            osv: OsvClient::new(http),
             ghsa,
-            osv_budget: OSV_BUDGET,
-            total_budget: TOTAL_BUDGET,
+            osv_budget,
+            total_budget,
         }
+    }
+
+    pub fn from_state(state: &AppState) -> GateClients {
+        GateClients::new(state.http.clone(), OSV_BUDGET, TOTAL_BUDGET)
     }
 }
 

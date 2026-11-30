@@ -15,14 +15,19 @@ binaries, checksums, container image tags and the Helm chart of each version.
   of the repository (`uses: mrashed98/heimdall@<tag>`) check an image, a
   directory or an SBOM against OSV, with no Heimdall server, and fail the
   build: a replacement for trivy-action. SARIF for code scanning, a job
-  summary, JSON, and `.trivyignore` files. See
+  summary, JSON, and `.trivyignore` files. `fail-build` and
+  `fail-on-unverified` choose which verdicts fail the step. A Debian advisory
+  is reported as one finding per CVE it fixes, rated by that CVE. See
   [Scanning in CI without a server](/heimdall/guides/ci-scan/).
 - **License policy in CI.** `--license-allow`, `--license-deny` and
   `--fail-on-unknown-license` on `heimdall scan` and `heimdall gate`, and the
   same inputs on both actions, fail a build on a license the policy rejects.
+  Common names (`GPLv3`, `Apache 2.0`) match their SPDX ids.
 - **Debian point releases.** A package whose SBOM names a Debian point
   release (`distro=debian-10.6`) is now checked against OSV's `Debian:10`;
-  before, OSV found nothing for it.
+  before, OSV found nothing for it. **After upgrading**, a server watching
+  such images opens the Debian findings it missed, and alerts on the critical
+  and high ones.
 
 ## 0.6.0
 

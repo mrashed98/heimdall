@@ -11,13 +11,16 @@ down), a license policy is applied, and the command exits **pass**, **fail** or
 **unverified**. No Heimdall server, database or API key is involved, so it runs
 on GitHub-hosted runners too.
 
-Use it where you would use `aquasecurity/trivy-action`. When you also run a
+Use it where you would use `aquasecurity/trivy-action`.
+
+When you also run a
 Heimdall server, the [CI gate](/heimdall/guides/ci-gate/) adds oaths and
 records the service's inventory; both take the same license policy.
 
 ## Using the action
 
-The action is at the root of the repository:
+The action is at the root of the repository. v0.6.0 does not have it: use
+`@main` as below, or pin a release tag newer than v0.6.0.
 
 ```yaml
 jobs:
@@ -28,7 +31,7 @@ jobs:
       security-events: write   # only for the SARIF upload
     steps:
       - uses: actions/checkout@v4
-      - uses: mrashed98/heimdall@v0.6.0
+      - uses: mrashed98/heimdall@main
         with:
           image-ref: ghcr.io/acme/api:${{ github.sha }}
           fail-on: high
@@ -48,24 +51,27 @@ runners only (amd64 or arm64).
 
 | Input | Default | Meaning |
 |---|---|---|
-| `image-ref` | empty | Image to scan. Read from the local Docker daemon when it has the image, else from the registry. |
+| `image-ref` | empty | Image to scan. Read from the local Docker daemon when it has the image, else from the registry; never from a directory of the same name. |
 | `scan-ref` | `.` | Directory to scan when `image-ref` and `sbom` are empty. |
 | `sbom` | empty | Check this CycloneDX JSON SBOM instead of running syft. |
 | `fail-on` | `high` | Lowest severity that fails the build (`critical`, `high`, `medium`, `low`, `unknown`), or `none` to only report vulnerabilities. |
 | `ignore-unfixed` | `false` | Leave out vulnerabilities with no fixed version yet. |
-| `ignore-file` | `.trivyignore` | Advisory ids to ignore. Used only when the file exists. |
+| `ignore-file` | `.trivyignore` | Advisory ids to ignore (see [Ignore file](#ignore-file)). Used only when the file exists. |
 | `license-allow` | empty | Only these licenses pass. Empty allows any license not denied. |
 | `license-deny` | empty | These licenses fail the build. |
 | `fail-on-unknown-license` | `false` | A component with no license data fails the build. |
 | `sarif-file` | empty | Write SARIF 2.1.0 here. |
 | `json-file` | empty | Write the full report as JSON here. |
 | `summary` | `true` | Add the report to the job summary. |
-| `fail-build` | `true` | `false` reports a failing scan without failing the step. An unverified scan, or one that could not run, still fails it. |
-| `github-token` | `github.token` | Used for the GitHub Advisory Database fallback and to download the release. |
+| `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
+| `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
+| `github-token` | `github.token` | Used for the GitHub Advisory Database fallback, and to download the release binary from a private repository. |
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
 
-The step's `verdict` output is `pass`, `fail` or `unverified`.
+The step's `verdict` output is `pass`, `fail`, `unverified`, or `error` when
+the scan could not run (syft failed, the SBOM could not be read). An `error`
+always fails the step, so a broken scan never reads as a pass.
 
 ### Coming from trivy-action
 
@@ -74,9 +80,9 @@ The step's `verdict` output is `pass`, `fail` or `unverified`.
 | `image-ref` | `image-ref` |
 | `scan-type: fs` and `scan-ref` | `scan-ref` |
 | `severity` and `exit-code: 1` | `fail-on` (the lowest severity that fails) |
-| `exit-code: 0` | `fail-build: false` |
+| `exit-code: 0` | `fail-build: false` (and `fail-on-unverified: false`) |
 | `ignore-unfixed` | `ignore-unfixed` |
-| `trivyignores` / `.trivyignore` | `ignore-file` (same file format) |
+| `trivyignores` / `.trivyignore` | `ignore-file` (same file format; not `.trivyignore.yaml`) |
 | `format: sarif` and `output` | `sarif-file` |
 | `scanners: license` | `license-allow`, `license-deny` |
 
@@ -84,7 +90,8 @@ The step's `verdict` output is `pass`, `fail` or `unverified`.
 
 A pattern is an SPDX id or a license name, compared without regard to case,
 where `*` matches anything: `GPL-*` matches `GPL-2.0-only` and
-`GPL-3.0-or-later`, but not `LGPL-2.1-only`. Patterns are comma-separated.
+`GPL-3.0-or-later`, but not `LGPL-2.1-only`. Patterns are separated by
+commas (or newlines in an action input).
 
 - With `license-deny` only, every license passes except the denied ones.
 - With `license-allow`, a license must match it, and must not be denied.
@@ -93,9 +100,17 @@ where `*` matches anything: `GPL-*` matches `GPL-2.0-only` and
   `GPL-*` deny list, `MIT AND GPL-2.0-only` does not.
 - `Apache-2.0 WITH LLVM-exception` matches a pattern for either the whole
   text or `Apache-2.0`.
-- A package with no license data passes, unless `fail-on-unknown-license` is set.
+- Common names of well-known licenses match the SPDX id they stand for:
+  `GPLv3`, `GPL v3` and `GNU General Public License v3.0` match `GPL-*`;
+  `Apache 2.0` and `MIT/X11` pass an allow list of `MIT,Apache-2.0`. A name
+  that could mean several versions (`GPL`, `BSD License`) is compared as
+  written.
+- A package with no license data (or `NONE`, `NOASSERTION`) passes, unless
+  `fail-on-unknown-license` is set.
 
-Any violation fails the build, whatever `fail-on` says. Licenses come from
+`fail-on` covers vulnerabilities only: a license violation fails the build
+whatever it says. Use `fail-build: false` to report violations without
+failing. Licenses come from
 syft, which reads them from lockfiles, package metadata and OS package
 databases.
 
@@ -107,8 +122,10 @@ in the job's `env`.
 
 ## Ignore file
 
-The `.trivyignore` format: one advisory id per line, `#` starts a comment,
-and `exp:YYYY-MM-DD` ends the ignore on that date.
+The `.trivyignore` format, read as Trivy reads it: one advisory id per line,
+`#` starts a comment, `exp:YYYY-MM-DD` ends the ignore on that date, and other
+words after the id are allowed. A line whose `exp:` date cannot be read is
+skipped with a warning.
 
 ```text
 # Not reachable: we never parse untrusted TIFFs.
@@ -116,25 +133,30 @@ CVE-2026-1234 exp:2027-03-01
 GHSA-xxxx-yyyy-zzzz
 ```
 
-An id matches the advisory or any of its aliases. For Debian advisories
-(`DSA-`, `DLA-`), the CVE ids they fix count as aliases. Ignored findings stay
-in the report, marked ignored, and never fail the build.
+An id matches the advisory or any of its aliases. Ignored findings stay in the
+report, marked ignored, and never fail the build.
 
-## Severities
+## Debian packages
 
-OSV's records give the severity. Debian's advisories carry none, so a scan
-reads the record of each CVE they fix and takes the highest. A finding nothing
-rates stays `unknown`, which ranks between `medium` and `low`.
+A Debian advisory (`DSA-`, `DLA-`) often fixes several CVEs and carries no
+severity. A scan reports it as one finding per CVE, named by the CVE and rated
+by that CVE's `DEBIAN-CVE-` record in OSV, with the advisory's fixed version.
+So, as with Trivy, ignoring one CVE leaves the advisory's other CVEs in force;
+naming the `DSA-` or `DLA-` id ignores all of them. A finding nothing rates
+stays `unknown`, which ranks between `medium` and `low`.
 
 ## Without the action
 
 ```bash
 heimdall scan alpine:3.20 --fail-on high --license-deny 'GPL-*,AGPL-*'
-heimdall scan dir:. --sarif heimdall.sarif --summary "$GITHUB_STEP_SUMMARY"
+heimdall scan . --sarif heimdall.sarif --summary summary.md
 heimdall scan --sbom sbom.json --fail-on none --license-allow MIT,Apache-2.0
 ```
 
-syft must be on `PATH` (or pass `--syft PATH`) unless you give `--sbom`. Set
+A target is a directory when it is `dir:PATH` or a path starting with `/` or
+`.`, a syft source when it starts with one (`registry:`, `docker:`,
+`oci-archive:`), and an image otherwise. syft must be on `PATH` (or pass
+`--syft PATH`) unless you give `--sbom`. Set
 `GITHUB_TOKEN` to allow the GitHub Advisory Database fallback. See the
 [CLI reference](/heimdall/reference/cli/#heimdall-scan).
 
@@ -144,4 +166,4 @@ syft must be on `PATH` (or pass `--syft PATH`) unless you give `--sbom`. Set
 |---|---|
 | `0` | Pass. |
 | `1` | A vulnerability at or above `--fail-on` that is not ignored, or a license violation. |
-| `2` | Unverified (neither OSV nor the GitHub Advisory Database could answer for some packages, and `--fail-on` is not `none`), or the scan could not run. |
+| `2` | Unverified (the advisory databases could not answer for some packages, and `--fail-on` is not `none`), or the scan could not run. |

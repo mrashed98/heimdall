@@ -125,9 +125,10 @@ jobs:
           tool: cargo-deny
       - run: scripts/check.sh audit
 
-  # Licenses of web/ and docs/site, checked by `heimdall scan` built here.
   licenses:
     runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:

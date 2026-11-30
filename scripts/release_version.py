@@ -39,9 +39,7 @@ PLACES = [
     ("docs/site/src/content/docs/guides/ci-gate.mdx", rf"actions/gate@v{V}"),
     ("docs/site/src/content/docs/guides/ci-gate.mdx", rf"such as `v{V}`"),
     ("docs/site/src/content/docs/guides/ci-gate.mdx", rf"\(`@v{V}`\)"),
-    ("docs/site/src/content/docs/guides/ci-scan.mdx", rf"mrashed98/heimdall@v{V}"),
     ("docs/site/src/content/docs/guides/ci-scan.mdx", rf"such as `v{V}`"),
-    ("README.md", rf"mrashed98/heimdall@v{V}"),
 ]
 PLACES = [(f, p.replace(" ", r"\s+")) for f, p in PLACES]
 

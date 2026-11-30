@@ -24,14 +24,14 @@ It does four things:
    repos, Terraform registries, the Go proxy and npm, and tells you about
    major releases, fixes for CVEs you are exposed to, and end of support.
 4. **Blocks bad builds.** `heimdall gate` (Hofund) fails a CI build when it
-   finds vulnerabilities or a license your policy rejects, using the same
-   data. `heimdall scan` does the same with no server, in place of Trivy.
+   finds vulnerabilities, using the same data, or a license your policy
+   rejects. `heimdall scan` does the same with no server, in place of Trivy.
 
 Alerts go to Microsoft Teams, Slack, Discord, Mattermost, Telegram, PagerDuty,
 Prometheus Alertmanager, Jira, a generic webhook or email, routed per realm and severity,
 grouped per advisory or release so one CVE is one alert, and sent once. Heimdall is **not
-exposed to the internet**: CI runs on self-hosted runners that reach the
-in-cluster Service.
+exposed to the internet**: the CI gate runs on self-hosted runners that reach
+the in-cluster Service.
 
 ### Web UI
 
@@ -435,12 +435,13 @@ SHA-256 hashes ([ADR 0004](docs/adr/0004-sha256-api-keys.md)).
 
 The action at the root of this repository scans an image or a directory with
 syft, checks it against OSV and a license policy, and fails the build. It needs
-no Heimdall server, so it runs on GitHub-hosted runners and replaces
-trivy-action. Inputs, the trivy-action mapping and the license rules are in
+no Heimdall server, so it runs on GitHub-hosted Linux runners (amd64 or arm64)
+and replaces trivy-action. v0.6.0 does not have it: use `@main`, or pin a
+release tag newer than v0.6.0. Inputs, the trivy-action mapping and the license rules are in
 the [scan guide](https://mrashed98.github.io/heimdall/guides/ci-scan/).
 
 ```yaml
-      - uses: mrashed98/heimdall@v0.6.0
+      - uses: mrashed98/heimdall@main
         with:
           image-ref: ghcr.io/acme/api:${{ github.sha }}
           fail-on: high

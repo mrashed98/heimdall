@@ -9,7 +9,7 @@ help:           ## list the targets
 check:          ## every CI check (tools: CONTRIBUTING.md, "Before you open a pull request")
 	scripts/check.sh
 
-lint:           ## fmt versions links ci-sync scripts clippy web (no test audit docs helm docker)
+lint:           ## fmt versions links ci-sync scripts clippy web (no test audit licenses docs helm docker)
 	scripts/check.sh fmt versions links ci-sync scripts clippy web
 
 fast:           ## the pre-commit hook's checks without the AI review, on the working tree

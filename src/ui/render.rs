@@ -5,9 +5,10 @@ use comfy_table::{Attribute, Cell, Color, Table};
 use serde::Serialize;
 
 use crate::auth::KeyInfo;
+use crate::gate::scan::output::count;
 use crate::gate::scan::ScanReport;
 use crate::gate::{split_purl, CheckSource, GateFinding, GateResponse, Verdict};
-use crate::license::{LicenseReason, LicenseViolation};
+use crate::license::LicenseViolation;
 use crate::model::Severity;
 use crate::oath::Oath;
 use crate::server::{FindingRow, RealmRow};
@@ -177,14 +178,18 @@ pub fn gate_report(style: &Style, r: &GateResponse) -> String {
         severity_summary(style, &severities)
     ));
     out.push_str(&licenses_section(style, &r.licenses));
-    out.push_str(&tail(style, &r.unverified, r.verdict, r.source));
+    out.push_str(&tail(style, &r.unverified, r.verdict, Some(r.source)));
     out
 }
 
 /// `heimdall scan`'s terminal report: the gate's layout, with ignored
 /// findings marked instead of oaths.
 pub fn scan_report(style: &Style, r: &ScanReport) -> String {
-    let title = format!("Heimdall scan: {} ({} components)", r.target, r.components);
+    let title = format!(
+        "Heimdall scan: {} ({})",
+        r.target,
+        count(r.components, "component", "components")
+    );
     let mut out = format!("{}\n", bold(style, &title));
     if !r.findings.is_empty() {
         let header = format!("VERSION {} FIXED", arrow(style));
@@ -216,7 +221,8 @@ pub fn scan_report(style: &Style, r: &ScanReport) -> String {
         severity_summary(style, &severities)
     ));
     out.push_str(&licenses_section(style, &r.licenses));
-    out.push_str(&tail(style, &r.unverified, r.verdict, r.source));
+    let source = (r.checked > 0 || r.unverified.is_empty()).then_some(r.source);
+    out.push_str(&tail(style, &r.unverified, r.verdict, source));
     out
 }
 
@@ -228,31 +234,31 @@ fn licenses_section(style: &Style, licenses: &[LicenseViolation]) -> String {
     let mut table = new_table(style, &["PACKAGE", "VERSION", "LICENSE", "PROBLEM"]);
     for v in licenses {
         let (package, version) = split_purl(&v.purl);
-        let problem = match v.reason {
-            LicenseReason::Denied => "denied",
-            LicenseReason::NotAllowed => "not allowed",
-            LicenseReason::Unknown => "unknown",
-        };
-        let names = if v.licenses.is_empty() {
-            "(none)".to_string()
-        } else {
-            v.licenses.join(", ")
-        };
         table.add_row(vec![
             Cell::new(package),
             Cell::new(version),
-            Cell::new(names),
-            Cell::new(paint(style, "31", problem)),
+            Cell::new(v.license_list()),
+            Cell::new(paint(style, "31", v.reason.as_str())),
         ]);
     }
     format!(
         "{table}\nlicenses: {}\n",
-        paint(style, "31", &format!("{} violations", licenses.len()))
+        paint(
+            style,
+            "31",
+            &count(licenses.len(), "violation", "violations")
+        )
     )
 }
 
-/// Unverified purls and the verdict line.
-fn tail(style: &Style, unverified: &[String], verdict: Verdict, source: CheckSource) -> String {
+/// Unverified purls and the verdict line. `source` is None when no
+/// advisory database answered for anything.
+fn tail(
+    style: &Style,
+    unverified: &[String],
+    verdict: Verdict,
+    source: Option<CheckSource>,
+) -> String {
     let mut out = String::new();
     for purl in unverified {
         out.push_str(&format!("{} {purl}\n", paint(style, "33", "unverified:")));
@@ -260,7 +266,13 @@ fn tail(style: &Style, unverified: &[String], verdict: Verdict, source: CheckSou
     out.push_str(&format!(
         "verdict: {} {}\n",
         verdict_word(style, verdict),
-        dim(style, &format!("(checked against {})", label(&source)))
+        dim(
+            style,
+            &match source {
+                Some(s) => format!("(checked against {})", label(&s)),
+                None => "(nothing could be checked)".to_string(),
+            }
+        )
     ));
     out
 }
@@ -379,6 +391,7 @@ pub fn realms_table(style: &Style, realms: &[RealmRow]) -> String {
 mod tests {
     use super::*;
     use crate::gate::{CheckSource, GateFinding, Verdict};
+    use crate::license::LicenseReason;
 
     fn finding(sev: Severity, adv: &str, oath: Option<i64>) -> GateFinding {
         GateFinding {
@@ -457,7 +470,7 @@ mod tests {
         assert!(out.contains("pkg:npm/gadget"), "{out}");
         assert!(out.contains("AGPL-3.0-only"), "{out}");
         assert!(out.contains("denied"), "{out}");
-        assert!(out.contains("licenses: 1 violations"), "{out}");
+        assert!(out.contains("licenses: 1 violation\n"), "{out}");
         assert!(out.contains("FAIL"), "{out}");
     }
 

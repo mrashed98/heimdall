@@ -21,7 +21,7 @@ prints the version.
 |---|---|---|
 | [`serve`](#heimdall-serve) | Run the server, or validate the config. | `DATABASE_URL` |
 | [`gate`](#heimdall-gate) | Hofund, the CI gate. | ingest key |
-| [`scan`](#heimdall-scan) | Scan an image or directory in CI, without a server. | syft |
+| [`scan`](#heimdall-scan) | Scan an image or directory in CI, without a server. | syft (not with `--sbom`) |
 | [`oath`](#heimdall-oath) | Snooze, ignore, list, extend, revoke oaths. | admin key (`list`: read) |
 | [`user`](#heimdall-user) | Manage local users directly. | `DATABASE_URL`, config |
 | [`keys`](#heimdall-keys) | Create, list, revoke API keys. | admin key |
@@ -97,17 +97,17 @@ with no server. Prints a report, exits `0`, `1` or `2`.
 
 ```bash
 heimdall scan alpine:3.20 --fail-on high --license-deny 'GPL-*,AGPL-*'
-heimdall scan dir:. --sarif heimdall.sarif --summary "$GITHUB_STEP_SUMMARY"
+heimdall scan . --sarif heimdall.sarif --summary summary.md
 heimdall scan --sbom sbom.json --fail-on none --license-allow MIT,Apache-2.0
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `TARGET` | one of `TARGET` and `--sbom` | What syft scans: an image (`alpine:3.20`, `registry:REF`, `docker:REF`), `dir:PATH`, or a directory path. |
+| `TARGET` | one of `TARGET` and `--sbom` | What syft scans: a directory (`dir:PATH`, or a path starting with `/` or `.`), a syft source (`registry:REF`, `docker:REF`, `oci-archive:FILE`), else an image, read from the local Docker daemon or else the registry. |
 | `--sbom FILE` | | Check this CycloneDX JSON SBOM instead of running syft. |
 | `--fail-on SEVERITY` | `high` | Lowest severity that fails the build, or `none` to report vulnerabilities without failing on them. |
 | `--ignore-unfixed` | off | Leave out vulnerabilities with no fixed version yet. |
-| `--ignore-file FILE` | none | Advisory ids to ignore, in the `.trivyignore` format (`ID [exp:YYYY-MM-DD]`). |
+| `--ignore-file FILE` | none | Advisory ids to ignore, in the `.trivyignore` format: `ID [exp:YYYY-MM-DD]`, other words allowed. A line with an unreadable date is skipped with a warning. |
 | `--license-allow LIST` | empty | Only these licenses pass. |
 | `--license-deny LIST` | empty | These licenses fail the build. |
 | `--fail-on-unknown-license` | off | A component with no license data fails the build. |
@@ -125,7 +125,7 @@ OSV is down.
 |---|---|
 | `0` | Pass. |
 | `1` | A vulnerability at or above `--fail-on` that is not ignored, or a license violation. |
-| `2` | Unverified (some packages could not be checked and `--fail-on` is not `none`), or the scan could not run. Errors print `heimdall scan: ...`. |
+| `2` | Unverified (some packages could not be checked and `--fail-on` is not `none`), or the scan could not run. Errors print `heimdall scan: ...`; a bad flag prints clap's `error: ...`. |
 
 See [Scanning in CI without a server](/heimdall/guides/ci-scan/).
 

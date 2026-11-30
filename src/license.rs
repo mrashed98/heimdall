@@ -5,7 +5,8 @@
 //! an SBOM lists for a component is checked on its own; an SPDX expression
 //! (`MIT OR Apache-2.0`, `(A AND B) OR C`) is acceptable when one choice it
 //! offers is. An entry that is not a valid expression (`BSD License`, a
-//! free-form name) is compared whole.
+//! free-form name) is compared whole. Common names for well-known licenses
+//! (`GPLv3`, `Apache 2.0`, `MIT/X11`) also match the SPDX id they stand for.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,15 +21,27 @@ pub struct LicensePolicy {
     pub fail_unknown: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Declared from least to most specific: when several licenses of one
+/// component break the policy, the greatest reason is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LicenseReason {
-    /// A license matched a `deny` pattern.
-    Denied,
-    /// A license matched no `allow` pattern.
-    NotAllowed,
     /// The SBOM lists no license (with `fail_unknown`).
     Unknown,
+    /// A license matched no `allow` pattern.
+    NotAllowed,
+    /// A license matched a `deny` pattern.
+    Denied,
+}
+
+impl LicenseReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LicenseReason::Denied => "denied",
+            LicenseReason::NotAllowed => "not allowed",
+            LicenseReason::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +55,19 @@ pub struct LicenseViolation {
     pub locations: Vec<String>,
 }
 
-/// Values an SBOM uses to say it does not know.
+impl LicenseViolation {
+    /// The listed licenses, comma-separated, or `(none)`.
+    pub fn license_list(&self) -> String {
+        if self.licenses.is_empty() {
+            "(none)".to_string()
+        } else {
+            self.licenses.join(", ")
+        }
+    }
+}
+
+/// Values an SBOM uses when it gives no license (`NONE`, `NOASSERTION`,
+/// `unknown`); the component counts as having no license data.
 const NO_DATA: [&str; 3] = ["unknown", "noassertion", "none"];
 
 impl LicensePolicy {
@@ -61,20 +86,18 @@ impl LicensePolicy {
         if known.is_empty() {
             return self.fail_unknown.then_some(LicenseReason::Unknown);
         }
-        let mut worst = None;
-        for entry in known {
-            let expr = parse(entry);
-            if expr.eval(&|leaf| self.leaf_ok(leaf)) {
-                continue;
-            }
-            // Denied wins: it names the problem; "not allowed" only says the
-            // allow list is missing something.
-            if expr.any(&|leaf| self.denied(leaf)) {
-                return Some(LicenseReason::Denied);
-            }
-            worst = Some(LicenseReason::NotAllowed);
-        }
-        worst
+        known
+            .into_iter()
+            .map(parse)
+            .filter(|expr| !expr.eval(&|leaf| self.leaf_ok(leaf)))
+            .map(|expr| {
+                if expr.any(&|leaf| self.denied(leaf)) {
+                    LicenseReason::Denied
+                } else {
+                    LicenseReason::NotAllowed
+                }
+            })
+            .max()
     }
 
     /// Check every component and list the ones that break the policy.
@@ -108,16 +131,144 @@ impl LicensePolicy {
 /// LLVM-exception`) when it matches the whole text or the license alone: an
 /// exception only grants more.
 fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
-    patterns
-        .iter()
-        .any(|p| glob(p, &leaf.full) || glob(p, &leaf.base))
+    let names: Vec<&str> = [leaf.full.as_str(), leaf.base.as_str()]
+        .into_iter()
+        .chain(spdx_alias(&leaf.full))
+        .chain(spdx_alias(&leaf.base))
+        .collect();
+    patterns.iter().any(|p| names.iter().any(|n| glob(p, n)))
 }
+
+/// The SPDX id a common license name stands for. Names are compared
+/// ignoring case, spaces and punctuation, so `GPL v3`, `GPLv3` and
+/// `GNU General Public License v3.0` are one name; a PyPI-style name with
+/// the short form in parentheses (`... (GPLv3)`) is tried by that form too.
+/// A name that could mean several versions (`GPL`, `BSD License`) has none.
+fn spdx_alias(name: &str) -> Option<&'static str> {
+    let key = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '+')
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let lookup = |k: &str| {
+        ALIASES
+            .iter()
+            .find(|(names, _)| names.contains(&k))
+            .map(|(_, id)| *id)
+    };
+    lookup(&key(name)).or_else(|| {
+        let inner = name.rsplit_once('(')?.1.split_once(')')?.0;
+        lookup(&key(inner))
+    })
+}
+
+const ALIASES: &[(&[&str], &str)] = &[
+    (&["mit", "mitlicense", "mitx11", "x11", "expat"], "MIT"),
+    (
+        &[
+            "apache2",
+            "apache20",
+            "apachev2",
+            "apachelicense2",
+            "apachelicense20",
+            "apachelicensev2",
+            "apachelicenseversion20",
+            "apachesoftwarelicense20",
+            "asl20",
+        ],
+        "Apache-2.0",
+    ),
+    (
+        &[
+            "gplv2",
+            "gpl2",
+            "gnugplv2",
+            "gnugeneralpubliclicensev2",
+            "gnugeneralpubliclicensev20",
+            "gnugeneralpubliclicenseversion2",
+            "gnugeneralpubliclicensev2gplv2",
+        ],
+        "GPL-2.0-only",
+    ),
+    (
+        &[
+            "gplv2+",
+            "gpl2+",
+            "gnugeneralpubliclicensev2orlater",
+            "gnugeneralpubliclicensev2orlatergplv2+",
+        ],
+        "GPL-2.0-or-later",
+    ),
+    (
+        &[
+            "gplv3",
+            "gpl3",
+            "gnugplv3",
+            "gnugeneralpubliclicensev3",
+            "gnugeneralpubliclicensev30",
+            "gnugeneralpubliclicenseversion3",
+            "gnugeneralpubliclicensev3gplv3",
+        ],
+        "GPL-3.0-only",
+    ),
+    (
+        &[
+            "gplv3+",
+            "gpl3+",
+            "gnugeneralpubliclicensev3orlater",
+            "gnugeneralpubliclicensev3orlatergplv3+",
+        ],
+        "GPL-3.0-or-later",
+    ),
+    (
+        &["lgplv21", "lgpl21", "gnulessergeneralpubliclicensev21"],
+        "LGPL-2.1-only",
+    ),
+    (&["lgplv21+", "lgpl21+"], "LGPL-2.1-or-later"),
+    (
+        &[
+            "lgplv3",
+            "lgpl3",
+            "gnulessergeneralpubliclicensev3",
+            "gnulessergeneralpubliclicensev30",
+        ],
+        "LGPL-3.0-only",
+    ),
+    (&["lgplv3+", "lgpl3+"], "LGPL-3.0-or-later"),
+    (
+        &[
+            "agplv3",
+            "agpl3",
+            "gnuafferogeneralpubliclicensev3",
+            "gnuafferogeneralpubliclicensev30",
+        ],
+        "AGPL-3.0-only",
+    ),
+    (&["agplv3+", "agpl3+"], "AGPL-3.0-or-later"),
+    (
+        &["bsd2clause", "simplifiedbsd", "freebsd", "bsd2"],
+        "BSD-2-Clause",
+    ),
+    (
+        &["bsd3clause", "newbsd", "modifiedbsd", "bsd3"],
+        "BSD-3-Clause",
+    ),
+    (&["isc", "isclicense"], "ISC"),
+    (&["mpl20", "mpl2", "mozillapubliclicense20"], "MPL-2.0"),
+    (&["cc0", "cc010", "cc0publicdomain"], "CC0-1.0"),
+    (&["unlicense", "theunlicense"], "Unlicense"),
+    (
+        &["psf", "psfl", "psf20", "pythonsoftwarefoundationlicense"],
+        "PSF-2.0",
+    ),
+    (&["zlib", "zliblicense"], "Zlib"),
+];
 
 /// Case-insensitive match where `*` stands for any run of characters.
 fn glob(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.trim().to_lowercase().chars().collect();
     let t: Vec<char> = text.to_lowercase().chars().collect();
-    // Classic two-pointer wildcard match with backtracking to the last `*`.
     let (mut pi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while ti < t.len() {
@@ -262,7 +413,7 @@ fn parse_atom(t: &[String], pos: &mut usize) -> Option<Expr> {
     Some(Expr::Leaf(Leaf { full, base }))
 }
 
-/// Comma-separated patterns, as CLI flags and action inputs give them.
+/// Patterns separated by commas or newlines (a multi-line action input).
 pub fn split_patterns(s: &str) -> Vec<String> {
     s.split([',', '\n'])
         .map(str::trim)
@@ -346,7 +497,7 @@ mod tests {
 
     #[test]
     fn free_form_name_is_one_license() {
-        // Lower-case "or" and parentheses: not an SPDX expression.
+        // Several words in a row: not an SPDX expression, so compared whole.
         let name = "GNU Library or Lesser General Public License (LGPL)";
         assert_eq!(
             policy(&[], &["GNU Library*"]).check(&l(&[name])),
@@ -369,9 +520,69 @@ mod tests {
         let mut p = policy(&["MIT"], &[]);
         assert_eq!(p.check(&[]), None);
         assert_eq!(p.check(&l(&["NOASSERTION"])), None);
+        assert_eq!(p.check(&l(&["NONE"])), None);
         p.fail_unknown = true;
         assert_eq!(p.check(&[]), Some(LicenseReason::Unknown));
         assert_eq!(p.check(&l(&["unknown", " "])), Some(LicenseReason::Unknown));
+        assert_eq!(p.check(&l(&["NONE"])), Some(LicenseReason::Unknown));
+    }
+
+    #[test]
+    fn common_names_match_their_spdx_id() {
+        let deny = policy(&[], &["GPL-*", "AGPL-*"]);
+        for name in [
+            "GPLv3",
+            "GPL v3",
+            "GNU General Public License v3.0",
+            "GNU General Public License v3 (GPLv3)",
+            "GPLv2+",
+            "AGPL v3",
+        ] {
+            assert_eq!(
+                deny.check(&l(&[name])),
+                Some(LicenseReason::Denied),
+                "{name}"
+            );
+        }
+        let allow = policy(&["MIT", "Apache-2.0"], &[]);
+        for name in [
+            "Apache 2.0",
+            "MIT/X11",
+            "MIT License",
+            "Apache License, Version 2.0",
+        ] {
+            assert_eq!(allow.check(&l(&[name])), None, "{name}");
+        }
+        // A name that could mean several versions stays as written.
+        assert_eq!(policy(&[], &["GPL-*"]).check(&l(&["GPL"])), None);
+        assert_eq!(spdx_alias("LGPLv2.1"), Some("LGPL-2.1-only"));
+    }
+
+    #[test]
+    fn stray_parenthesis_is_not_a_license_name() {
+        for text in ["MIT OR )", "MIT WITH )", "MIT AND ("] {
+            assert_eq!(
+                parse(text),
+                Expr::Leaf(Leaf {
+                    full: text.into(),
+                    base: text.into()
+                }),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn denied_outranks_not_allowed_whatever_the_order() {
+        let p = policy(&["MIT"], &["GPL-*"]);
+        assert_eq!(
+            p.check(&l(&["BSD-2-Clause", "GPL-3.0-only"])),
+            Some(LicenseReason::Denied)
+        );
+        assert_eq!(
+            p.check(&l(&["GPL-3.0-only", "BSD-2-Clause"])),
+            Some(LicenseReason::Denied)
+        );
     }
 
     #[test]

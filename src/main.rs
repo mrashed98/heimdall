@@ -7,7 +7,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use heimdall::auth::{CreateKeyRequest, CreateKeyResponse, KeyInfo, Scope};
 use heimdall::client::Client;
 use heimdall::config::HeimdallConfig;
-use heimdall::gate::scan::{self, ScanOptions, ScanReport};
+use heimdall::gate::scan::{self, ScanOptions, ScanReport, ScanRun, ScanTarget};
 use heimdall::gate::{self, GateResponse};
 use heimdall::ingest::manifests::direct_name_keys;
 use heimdall::inventory::sight;
@@ -143,10 +143,10 @@ struct GateArgs {
 struct LicenseArgs {
     /// Only these licenses pass (comma-separated SPDX ids or names; `*`
     /// is a wildcard). Default: any license not denied
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long)]
     license_allow: Vec<String>,
     /// These licenses fail the build, e.g. 'GPL-*,AGPL-*'
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long)]
     license_deny: Vec<String>,
     /// A component the SBOM lists no license for fails the build
     #[arg(long)]
@@ -155,7 +155,11 @@ struct LicenseArgs {
 
 impl LicenseArgs {
     fn policy(&self) -> LicensePolicy {
-        let clean = |v: &[String]| heimdall::license::split_patterns(&v.join(","));
+        let clean = |v: &[String]| {
+            v.iter()
+                .flat_map(|s| heimdall::license::split_patterns(s))
+                .collect()
+        };
         LicensePolicy {
             allow: clean(&self.license_allow),
             deny: clean(&self.license_deny),
@@ -166,8 +170,9 @@ impl LicenseArgs {
 
 #[derive(Args)]
 struct ScanArgs {
-    /// What syft scans: an image (alpine:3.20, registry:REF, docker:REF),
-    /// dir:PATH, or a path
+    /// What syft scans: dir:PATH or a path starting with / or ., a syft
+    /// source (registry:REF, docker:REF, oci-archive:FILE), else an image
+    /// (local Docker daemon first, then the registry)
     #[arg(required_unless_present = "sbom", conflicts_with = "sbom")]
     target: Option<String>,
     /// Check this CycloneDX JSON SBOM instead of running syft
@@ -179,7 +184,7 @@ struct ScanArgs {
     /// Leave out vulnerabilities that have no fixed version yet
     #[arg(long)]
     ignore_unfixed: bool,
-    /// Advisory ids to ignore, .trivyignore format (`ID [exp:YYYY-MM-DD]`)
+    /// Advisory ids to ignore, .trivyignore format (`ID [exp:YYYY-MM-DD] [words]`)
     #[arg(long)]
     ignore_file: Option<PathBuf>,
     #[command(flatten)]
@@ -527,74 +532,42 @@ fn sbom_license_violations(
 
 async fn run_scan(args: ScanArgs) -> anyhow::Result<ScanReport> {
     use anyhow::Context;
-    let (target, bytes) = match (&args.sbom, &args.target) {
-        (Some(path), _) => (
-            path.display().to_string(),
-            std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
-        ),
-        (None, Some(target)) => {
-            // Name a directory as one, so reports can make syft's paths
-            // relative to the repository.
-            let target = if !target.contains(':') && std::path::Path::new(target).is_dir() {
-                format!("dir:{target}")
-            } else {
-                target.clone()
-            };
-            let bytes = scan_images::run_syft(&args.syft, &target).await?;
-            (target, bytes)
-        }
-        (None, None) => anyhow::bail!("give a target to scan or --sbom"),
+    let target = match (args.sbom, &args.target) {
+        (Some(path), _) => ScanTarget::Sbom(path),
+        (None, Some(t)) => ScanTarget::parse(t, &std::env::current_dir()?),
+        (None, None) => unreachable!("clap requires a target or --sbom"),
     };
-    let sbom = heimdall::ingest::sbom::parse(&bytes).context("reading the SBOM")?;
     let ignore = match &args.ignore_file {
-        Some(p) => scan::IgnoreList::parse(
-            &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
-        )
-        .with_context(|| format!("in {}", p.display()))?,
+        Some(p) => {
+            let text =
+                std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+            let (list, warnings) = scan::IgnoreList::parse(&text);
+            for w in warnings {
+                eprintln!("heimdall scan: {}: {w}", p.display());
+            }
+            list
+        }
         None => scan::IgnoreList::default(),
     };
-    let opts = ScanOptions {
-        fail_on: args.fail_on.0,
-        ignore_unfixed: args.ignore_unfixed,
-        ignore,
-        licenses: args.licenses.policy(),
+    let run = ScanRun {
+        target,
+        syft: args.syft,
+        opts: ScanOptions {
+            fail_on: args.fail_on.0,
+            ignore_unfixed: args.ignore_unfixed,
+            ignore,
+            licenses: args.licenses.policy(),
+        },
+        json: args.json,
+        sarif: args.sarif,
+        summary: args.summary,
     };
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .context("building the http client")?;
-    let ghsa = std::env::var("GITHUB_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty())
-        .map(|t| heimdall::vuln::ghsa::GhsaClient::new(http.clone(), t));
-    let clients = gate::GateClients {
-        osv: heimdall::vuln::osv::OsvClient::new(http),
-        ghsa,
-        osv_budget: scan::SCAN_OSV_BUDGET,
-        total_budget: scan::SCAN_TOTAL_BUDGET,
-    };
-    let today = heimdall::Clock::default().now().date_naive();
-    let report = scan::scan(&clients, &target, &sbom, &opts, today).await?;
-
-    if let Some(p) = &args.json {
-        std::fs::write(p, serde_json::to_vec_pretty(&report)?)
-            .with_context(|| format!("writing {}", p.display()))?;
-    }
-    if let Some(p) = &args.sarif {
-        std::fs::write(p, serde_json::to_vec_pretty(&scan::sarif(&report))?)
-            .with_context(|| format!("writing {}", p.display()))?;
-    }
-    if let Some(p) = &args.summary {
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(p)
-            .and_then(|mut f| f.write_all(scan::summary(&report).as_bytes()))
-            .with_context(|| format!("writing {}", p.display()))?;
-    }
-    Ok(report)
+    scan::run(&run, http).await
 }
 
 /// Scan a Docker host, then ingest in-process or push like cluster Sight.

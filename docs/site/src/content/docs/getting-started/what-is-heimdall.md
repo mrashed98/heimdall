@@ -21,11 +21,12 @@ about it. It does four things:
    repos, Terraform registries, the Go proxy and npm, and tells you about major
    releases, fixes for CVEs you are exposed to, and end of support.
 4. **Blocks bad builds.** `heimdall gate` (Hofund) fails a CI build when it
-   finds vulnerabilities, using the same data.
+   finds vulnerabilities, using the same data, or a license your policy
+   rejects. `heimdall scan` does the same with no server, in place of Trivy.
 
 Alerts go to Microsoft Teams, grouped per advisory or release so one CVE is one
-card, and sent once. Heimdall is **not exposed to the internet**: CI runs on
-self-hosted runners that reach the in-cluster Service.
+card, and sent once. Heimdall is **not exposed to the internet**: the CI gate
+runs on self-hosted runners that reach the in-cluster Service.
 
 ## Heimdall and Dependency-Track
 
@@ -63,8 +64,10 @@ Heimdall is built to fit a small, shared cluster:
 ## What Heimdall does not do (yet)
 
 Heimdall has no multi-tenancy (one instance, one organisation, with realms
-inside it), and no policy engine beyond the severity gate. It shows each
-component's licenses but does not judge them: no license compliance rules.
+inside it), and no policy engine on the server: the CI gate and `heimdall
+scan` fail a build on severity and on a license allow or deny list given to
+the CLI, but the server keeps no policies and opens no findings for
+licenses.
 Planned work is in the
 [backlog](https://github.com/mrashed98/heimdall/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement).
 

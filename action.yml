@@ -6,7 +6,7 @@ branding:
   color: blue
 inputs:
   image-ref:
-    description: Container image to scan, e.g. ghcr.io/org/app:1.2.3. Read from the local Docker daemon when it has the image, else from the registry.
+    description: Container image to scan, e.g. ghcr.io/org/app:1.2.3. Read from the local Docker daemon when it has the image, else from the registry; never from a directory of the same name.
     default: ""
   scan-ref:
     description: Directory to scan when image-ref and sbom are empty.
@@ -21,7 +21,7 @@ inputs:
     description: Leave out vulnerabilities that have no fixed version yet.
     default: "false"
   ignore-file:
-    description: Advisory ids to ignore, one per line, optionally followed by exp:YYYY-MM-DD (the .trivyignore format). Used only when the file exists.
+    description: Advisory ids to ignore in the .trivyignore format (one id per line, optional exp:YYYY-MM-DD). Used only when the file exists.
     default: .trivyignore
   license-allow:
     description: Only these licenses pass (comma-separated SPDX ids or names, `*` wildcard). Empty allows any license not denied.
@@ -42,10 +42,13 @@ inputs:
     description: Add the report to the job summary.
     default: "true"
   fail-build:
-    description: Exit non-zero when the scan fails. Set to false to report only (like trivy-action's exit-code 0).
+    description: Fail the step when the verdict is fail (a vulnerability at or above fail-on, or a license violation). false reports them without failing, like trivy-action's exit-code 0.
+    default: "true"
+  fail-on-unverified:
+    description: Fail the step when the verdict is unverified (the advisory databases could not answer for some packages). A scan that could not run fails the step whatever this says.
     default: "true"
   github-token:
-    description: Token for the GitHub Advisory Database fallback when OSV is down, and for downloading the release.
+    description: Token for the GitHub Advisory Database fallback when OSV is down, and to download the release binary from a private repository.
     default: ${{ github.token }}
   repository:
     description: GitHub repository (owner/name) that publishes the heimdall release binaries.
@@ -55,7 +58,7 @@ inputs:
     default: latest
 outputs:
   verdict:
-    description: pass, fail or unverified.
+    description: pass, fail, unverified, or error when the scan could not run.
     value: ${{ steps.scan.outputs.verdict }}
 runs:
   using: composite
@@ -90,12 +93,14 @@ runs:
         JSON_FILE: ${{ inputs.json-file }}
         SUMMARY: ${{ inputs.summary }}
         FAIL_BUILD: ${{ inputs.fail-build }}
+        FAIL_ON_UNVERIFIED: ${{ inputs.fail-on-unverified }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         SYFT_CHECK_FOR_APP_UPDATE: "false"
-      # Exit 0 pass, 1 fail, 2 unverified or the scan could not run.
       run: |
         set -uo pipefail
-        args=(--fail-on "$FAIL_ON")
+        report="${JSON_FILE:-$RUNNER_TEMP/heimdall-scan.json}"
+        rm -f "$report"
+        args=(--fail-on "$FAIL_ON" --json "$report")
         if [ -n "$SBOM" ]; then
           args+=(--sbom "$SBOM")
         elif [ -n "$IMAGE_REF" ]; then
@@ -109,16 +114,21 @@ runs:
         [ -n "$LICENSE_DENY" ] && args+=(--license-deny "$LICENSE_DENY")
         [ "$FAIL_ON_UNKNOWN_LICENSE" = "true" ] && args+=(--fail-on-unknown-license)
         [ -n "$SARIF_FILE" ] && args+=(--sarif "$SARIF_FILE")
-        [ -n "$JSON_FILE" ] && args+=(--json "$JSON_FILE")
         [ "$SUMMARY" = "true" ] && args+=(--summary "$GITHUB_STEP_SUMMARY")
-        heimdall scan "${args[@]}"
-        code=$?
+        code=0
+        heimdall scan "${args[@]}" || code=$?
+        # Exit 2 means unverified or could not run; the report's verdict tells which.
         case "$code" in
-          0) echo "verdict=pass" >> "$GITHUB_OUTPUT" ;;
-          1) echo "verdict=fail" >> "$GITHUB_OUTPUT" ;;
-          *) echo "verdict=unverified" >> "$GITHUB_OUTPUT" ;;
+          0) verdict=pass ;;
+          1) verdict=fail ;;
+          2) if grep -q '"verdict": "unverified"' "$report" 2>/dev/null; then verdict=unverified; else verdict=error; fi ;;
+          *) verdict=error ;;
         esac
-        if [ "$FAIL_BUILD" != "true" ] && [ "$code" -eq 1 ]; then
-          exit 0
-        fi
-        exit "$code"
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+        case "$verdict" in
+          pass) exit 0 ;;
+          fail) [ "$FAIL_BUILD" = "true" ] && exit 1 ;;
+          unverified) [ "$FAIL_ON_UNVERIFIED" = "true" ] && exit 2 ;;
+          *) exit "$code" ;;
+        esac
+        echo "heimdall scan: verdict $verdict, not failing the step (fail-build: $FAIL_BUILD, fail-on-unverified: $FAIL_ON_UNVERIFIED)"

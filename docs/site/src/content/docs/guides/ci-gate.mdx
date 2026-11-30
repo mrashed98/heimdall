@@ -59,7 +59,9 @@ jobs:
 | `license-deny` | empty | These licenses fail the build, for example `GPL-*,AGPL-*`. |
 | `fail-on-unknown-license` | `false` | A component the SBOM lists no license for fails the build. |
 
-The license policy works as in the
+The license inputs need a release newer than v0.6.0: the gate action at
+`v0.6.0` ignores them (GitHub only warns about unexpected inputs). The
+license policy works as in the
 [server-less scan](/heimdall/guides/ci-scan/#license-policy). The `heimdall`
 CLI applies it to the SBOM it uploads, so it needs no server setting, and a
 violation fails the build even when Heimdall answers pass or unverified.
@@ -116,7 +118,7 @@ Set `HEIMDALL_URL` and `HEIMDALL_API_KEY` first. Outside GitHub Actions also pas
 
 | Code | Meaning |
 |---|---|
-| `0` | Pass: nothing at or above `--fail-on` outside an active oath. |
+| `0` | Pass: nothing at or above `--fail-on` outside an active oath, and no license violation. |
 | `1` | Vulnerabilities found, or a license the policy rejects. A table of advisories (and of license violations) is printed, ending in `verdict: FAIL`. |
 | `2` | Could not verify: Heimdall is unreachable, a bad response or input, or neither OSV nor the GitHub Advisory Database could answer for some components. There is no silent pass. |
 
@@ -128,7 +130,8 @@ even if some components are also unverified.
 The server answers within a **60 second** bound. OSV gets most of that time. If OSV
 is unreachable or times out, the gate falls back to the **GitHub Advisory
 Database**, which needs `GITHUB_TOKEN` on the server. If neither can answer for
-some components, those are listed as `unverified` and the exit code is `2`.
+some components, those are listed as `unverified` and the exit code is `2`,
+unless a finding or a license violation fails the build (exit `1`).
 
 An example report (the terminal version has rounded borders and colour):
 

@@ -44,20 +44,23 @@ step_audit() {
   need cargo-deny "install it: brew install cargo-deny (or cargo install cargo-deny)"
   cargo deny check advisories licenses bans sources
 }
-# Licenses of the JavaScript the binary embeds (web/) and of the docs site's
-# build (docs/site/), checked with `heimdall scan` itself. Rust crates are
-# the `audit` step's (deny.toml); keep the two lists alike.
-LICENSES_ALLOW="MIT,Apache-2.0,Apache-2.0 WITH LLVM-exception,BSD-2-Clause,BSD-3-Clause,ISC,0BSD,Zlib,Unicode-3.0,CDLA-Permissive-2.0,CC0-1.0,BlueOak-1.0.0,MPL-2.0,OFL-1.1"
+# Licenses of the JavaScript the binary embeds (web/) and of the docs
+# site's build (docs/site/), checked with `heimdall scan`: deny.toml's list
+# for Rust crates, plus licenses only npm packages use.
 step_licenses() {
   need syft "install it: scripts/install-syft.sh <dir> (or brew install syft)"
-  cargo build --quiet --bin heimdall
+  local rust npm_only docs_build_only
+  rust="$(python3 -c 'import tomllib; print(",".join(tomllib.load(open("deny.toml", "rb"))["licenses"]["allow"]))')"
+  npm_only="CC0-1.0,BlueOak-1.0.0,MPL-2.0,OFL-1.1"
+  docs_build_only="LGPL-3.0-or-later"
   # The console's packages are all devDependencies, yet vite bundles them.
   export SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true
-  # --fail-on none: only licenses fail here; npm advisories are reported.
-  target/debug/heimdall --no-color scan dir:web --fail-on none --license-allow "$LICENSES_ALLOW"
-  # sharp's libvips binaries (LGPL) resize images while the site builds;
-  # nothing of them is published.
-  target/debug/heimdall --no-color scan dir:docs/site --fail-on none --license-allow "$LICENSES_ALLOW,LGPL-3.0-or-later"
+  # Lockfiles only, as in CI: a local node_modules adds what its packages
+  # ship (their own CI files), not what the build uses.
+  export SYFT_EXCLUDE='**/node_modules/**'
+  local scan=(cargo run --quiet --bin heimdall -- --no-color scan --fail-on none --fail-on-unknown-license)
+  "${scan[@]}" dir:web --license-allow "$rust,$npm_only"
+  "${scan[@]}" dir:docs/site --license-allow "$rust,$npm_only,$docs_build_only"
 }
 step_web() { (cd web && npm run check && npm test && npm run build); }
 step_docs() { (cd docs/site && npm run build); }
