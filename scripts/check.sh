@@ -51,12 +51,15 @@ step_licenses() {
   need syft "install it: scripts/install-syft.sh <dir> (or brew install syft)"
   local rust npm_only docs_build_only
   rust="$(python3 - <<'PY'
-import re
-block = re.search(r"^\[licenses\].*?^allow = \[(.*?)^\]", open("deny.toml").read(), re.S | re.M)
-print(",".join(re.findall(r'^\s*"([^"]+)"', block.group(1), re.M)))
+import re, sys
+text = re.sub(r"#[^\n]*", "", open("deny.toml").read())
+block = re.search(r"^\[licenses\][^\[]*?^allow\s*=\s*\[(.*?)\]", text, re.S | re.M)
+ids = re.findall(r'"([^"]+)"', block.group(1)) if block else []
+if not ids:
+    sys.exit("check.sh: no [licenses] allow list found in deny.toml")
+print(",".join(ids))
 PY
 )"
-  [ -n "$rust" ] || { echo "check.sh: no [licenses] allow list found in deny.toml" >&2; exit 1; }
   npm_only="CC0-1.0,BlueOak-1.0.0,MPL-2.0,OFL-1.1"
   docs_build_only="LGPL-3.0-or-later"
   # The console's packages are all devDependencies, yet vite bundles them.

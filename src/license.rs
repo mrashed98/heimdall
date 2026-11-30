@@ -131,7 +131,8 @@ impl LicensePolicy {
 /// A pattern matches a license with an exception (`Apache-2.0 WITH
 /// LLVM-exception`) when it matches the whole text or the license alone: an
 /// exception only grants more. Common names and deprecated ids are read as
-/// their SPDX id on both sides, in the license and in the pattern.
+/// their SPDX id on both sides, in the license and in the pattern
+/// (`pattern_forms`).
 fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
     let mut names: Vec<String> = vec![leaf.full.clone(), leaf.base.clone()];
     for n in [&leaf.full, &leaf.base] {
@@ -152,11 +153,40 @@ fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
         names.extend(current);
     }
     patterns.iter().any(|p| {
-        let mut forms = vec![p.trim().to_string()];
-        forms.extend(spdx_alias(p).map(String::from));
-        forms.extend(current_spdx(p.trim()));
-        forms.iter().any(|f| names.iter().any(|n| glob(f, n)))
+        pattern_forms(p)
+            .iter()
+            .any(|f| names.iter().any(|n| glob(f, n)))
     })
+}
+
+/// A pattern as written and as its current SPDX id. Unlike a license, a
+/// pattern that names an exception is read only with that exception: an
+/// allow list naming `GPL-2.0-with-classpath-exception` does not allow plain
+/// `GPL-2.0-only`. `X WITH E` is read as each current form of `X` with `E`.
+fn pattern_forms(pattern: &str) -> Vec<String> {
+    let p = pattern.trim();
+    let mut forms = vec![p.to_string()];
+    let current = |id: &str| -> Vec<String> {
+        let all = current_spdx(id);
+        match all.first() {
+            Some(full) if full.contains(" WITH ") => vec![full.clone()],
+            _ => all,
+        }
+    };
+    match p.split_once(" WITH ") {
+        Some((base, exception)) => {
+            let bases = spdx_alias(base)
+                .map(String::from)
+                .into_iter()
+                .chain(current(base.trim()));
+            forms.extend(bases.map(|b| format!("{b} WITH {}", exception.trim())));
+        }
+        None => {
+            forms.extend(spdx_alias(p).map(String::from));
+            forms.extend(current(p));
+        }
+    }
+    forms
 }
 
 /// What a deprecated SPDX id is now called: a bare GNU license id
@@ -719,7 +749,37 @@ mod tests {
             policy(&[], &["LGPL-*"]).check(&l(&["wxWindows"])),
             Some(LicenseReason::Denied)
         );
-        // Patterns are read the same way as licenses.
+        // Patterns are read the same way as licenses...
+        assert_eq!(
+            policy(&["LGPL-2.0+"], &[]).check(&l(&["LGPL-2.0-or-later"])),
+            None
+        );
+        assert_eq!(
+            policy(&["GPL-2.0+ WITH Classpath-exception-2.0"], &[])
+                .check(&l(&["GPL-2.0-or-later WITH Classpath-exception-2.0"])),
+            None
+        );
+        // ...except that a pattern naming an exception keeps it.
+        for (p, plain) in [
+            ("GPL-2.0-with-classpath-exception", "GPL-2.0-only"),
+            ("eCos-2.0", "GPL-2.0-or-later"),
+            ("wxWindows", "LGPL-2.0-or-later"),
+        ] {
+            assert_eq!(
+                policy(&[p], &[]).check(&l(&[plain])),
+                Some(LicenseReason::NotAllowed),
+                "{p}"
+            );
+        }
+        assert_eq!(
+            policy(&["GPL-2.0-with-classpath-exception"], &[])
+                .check(&l(&["GPL-2.0-only WITH Classpath-exception-2.0"])),
+            None
+        );
+        assert_eq!(
+            policy(&[], &["wxWindows"]).check(&l(&["LGPL-2.0-or-later"])),
+            None
+        );
         assert_eq!(policy(&["GPL-3.0"], &[]).check(&l(&["GPL-3.0-only"])), None);
         assert_eq!(
             policy(&["Apache 2.0"], &[]).check(&l(&["Apache-2.0"])),

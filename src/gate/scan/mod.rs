@@ -200,9 +200,8 @@ pub async fn scan(
         .iter()
         .map(|c| (c.purl.as_str(), c.locations.as_slice()))
         .collect();
-    let mut findings: Vec<ScanFinding> = hits
+    let all: Vec<ScanFinding> = hits
         .into_iter()
-        .filter(|h| !(opts.ignore_unfixed && h.fixed.is_none()))
         .map(|h| ScanFinding {
             ignored: h.oath_ids.iter().any(|id| opts.ignore.covers(id, today)),
             locations: locations
@@ -221,6 +220,13 @@ pub async fn scan(
             fixed: h.fixed,
         })
         .collect();
+    // Judged before --ignore-unfixed: a finding left out for having no fix
+    // (often because its record could not be read) was not ignored.
+    let still_unverified = still_unverified(&unverified, &all);
+    let mut findings: Vec<ScanFinding> = all
+        .into_iter()
+        .filter(|f| !(opts.ignore_unfixed && f.fixed.is_none()))
+        .collect();
     findings.sort_by(|a, b| {
         b.severity
             .cmp(&a.severity)
@@ -235,12 +241,7 @@ pub async fn scan(
             ScanTarget::Dir(d) => Some(d.clone()),
             _ => None,
         },
-        verdict: verdict(
-            &findings,
-            &licenses,
-            &still_unverified(&unverified, &findings),
-            opts.fail_on,
-        ),
+        verdict: verdict(&findings, &licenses, &still_unverified, opts.fail_on),
         source,
         components: sbom.components.len(),
         checked: checked.len().saturating_sub(unverified.len()),
@@ -788,6 +789,42 @@ mod tests {
                 .unwrap();
             assert_eq!(r.verdict, Verdict::Pass, "cve_first={cve_first}");
         }
+    }
+
+    /// widget has ADV (critical, fixed, also CVE-2026-1) and GHSA-unre,
+    /// whose record cannot be read.
+    async fn osv_with_an_unreadable_record() -> MockServer {
+        let server = osv_with_critical(true).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/querybatch"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{"vulns": [
+                    {"id": ADV, "modified": "2026-05-01T00:00:00Z"},
+                    {"id": "GHSA-unre-unre-unre", "modified": "2026-05-01T00:00:00Z"},
+                ]}]
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/vulns/GHSA-unre-unre-unre"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_record_keeps_the_scan_unverified() {
+        let osv = osv_with_an_unreadable_record().await;
+        let mut o = opts(Some(Severity::High));
+        o.ignore = ignore("CVE-2026-1");
+        assert_eq!(run(&osv, &o).await.verdict, Verdict::Unverified);
+        o.ignore_unfixed = true;
+        assert_eq!(run(&osv, &o).await.verdict, Verdict::Unverified);
+        // Ignoring the unreadable advisory too: nothing left to verify.
+        o.ignore = ignore("CVE-2026-1\nGHSA-unre-unre-unre");
+        assert_eq!(run(&osv, &o).await.verdict, Verdict::Pass);
     }
 
     #[test]
