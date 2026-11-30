@@ -6,7 +6,8 @@
 //! (`MIT OR Apache-2.0`, `(A AND B) OR C`) is acceptable when one choice it
 //! offers is. An entry that is not a valid expression (`BSD License`, a
 //! free-form name) is compared whole. Common names for well-known licenses
-//! (`GPLv3`, `Apache 2.0`, `MIT/X11`) also match the SPDX id they stand for.
+//! (`GPLv3`, `Apache 2.0`, `MIT/X11`) and deprecated SPDX ids (`GPL-2.0`,
+//! `LGPL-2.0+`, `eCos-2.0`) also match the SPDX id they stand for.
 
 use serde::{Deserialize, Serialize};
 
@@ -136,16 +137,31 @@ fn matches_any(patterns: &[String], leaf: &Leaf) -> bool {
         names.extend(spdx_alias(n).map(String::from));
         names.extend(current_spdx(n));
     }
+    // `GPL-2.0 WITH X` is also `GPL-2.0-only WITH X`.
+    if let Some(with) = leaf
+        .full
+        .strip_prefix(leaf.base.as_str())
+        .filter(|w| !w.is_empty())
+    {
+        let current: Vec<String> = current_spdx(&leaf.base)
+            .into_iter()
+            .filter(|c| !c.contains(" WITH "))
+            .map(|c| format!("{c}{with}"))
+            .collect();
+        names.extend(current);
+    }
     patterns.iter().any(|p| names.iter().any(|n| glob(p, n)))
 }
 
 /// What a deprecated SPDX id is now called: a bare GNU license id
 /// (`GPL-2.0`, `LGPL-2.0`, `GFDL-1.3`) is `-only`, one ending in `+` is
-/// `-or-later`, and `GPL-x.y-with-NAME-exception` is `GPL-x.y-only WITH` that
-/// exception (both the whole expression and the license alone are returned).
+/// `-or-later`, and the ids that named a GNU license with an exception
+/// (`GPL-2.0-with-classpath-exception`, `eCos-2.0`, `wxWindows`) are that
+/// license `WITH` the exception (both the whole expression and the license
+/// alone are returned). An id with `+` after `-only` is also `-or-later`.
 fn current_spdx(id: &str) -> Vec<String> {
     const GNU: [&str; 4] = ["GPL-", "LGPL-", "AGPL-", "GFDL-"];
-    const EXCEPTIONS: [(&str, &str); 7] = [
+    const WITH_EXCEPTION: [(&str, &str); 9] = [
         (
             "gpl-2.0-with-autoconf-exception",
             "GPL-2.0-only WITH Autoconf-exception-2.0",
@@ -174,13 +190,21 @@ fn current_spdx(id: &str) -> Vec<String> {
             "gpl-3.0-with-gcc-exception",
             "GPL-3.0-only WITH GCC-exception-3.1",
         ),
+        ("ecos-2.0", "GPL-2.0-or-later WITH eCos-exception-2.0"),
+        (
+            "wxwindows",
+            "LGPL-2.0-or-later WITH WxWindows-exception-3.1",
+        ),
     ];
     let lower = id.to_ascii_lowercase();
-    if let Some((_, now)) = EXCEPTIONS.iter().find(|(old, _)| *old == lower) {
+    if let Some((_, now)) = WITH_EXCEPTION.iter().find(|(old, _)| *old == lower) {
         let base = now.split(" WITH ").next().unwrap_or(now);
         return vec![now.to_string(), base.to_string()];
     }
     let upper = id.to_ascii_uppercase();
+    if let Some(only) = upper.strip_suffix("-ONLY+") {
+        return vec![format!("{only}-or-later")];
+    }
     let Some(family) = GNU.iter().find(|f| upper.starts_with(*f)) else {
         return Vec::new();
     };
@@ -244,6 +268,7 @@ const ALIASES: &[(&[&str], &str)] = &[
         &[
             "gplv2",
             "gpl2",
+            "gpl20",
             "gnugplv2",
             "gnugeneralpubliclicensev2",
             "gnugeneralpubliclicensev20",
@@ -256,6 +281,7 @@ const ALIASES: &[(&[&str], &str)] = &[
         &[
             "gplv2+",
             "gpl2+",
+            "gpl20+",
             "gnugeneralpubliclicensev2orlater",
             "gnugeneralpubliclicensev2orlatergplv2+",
         ],
@@ -265,6 +291,7 @@ const ALIASES: &[(&[&str], &str)] = &[
         &[
             "gplv3",
             "gpl3",
+            "gpl30",
             "gnugplv3",
             "gnugeneralpubliclicensev3",
             "gnugeneralpubliclicensev30",
@@ -277,6 +304,7 @@ const ALIASES: &[(&[&str], &str)] = &[
         &[
             "gplv3+",
             "gpl3+",
+            "gpl30+",
             "gnugeneralpubliclicensev3orlater",
             "gnugeneralpubliclicensev3orlatergplv3+",
         ],
@@ -291,22 +319,24 @@ const ALIASES: &[(&[&str], &str)] = &[
         &[
             "lgplv3",
             "lgpl3",
+            "lgpl30",
             "gnulessergeneralpubliclicensev3",
             "gnulessergeneralpubliclicensev30",
         ],
         "LGPL-3.0-only",
     ),
-    (&["lgplv3+", "lgpl3+"], "LGPL-3.0-or-later"),
+    (&["lgplv3+", "lgpl3+", "lgpl30+"], "LGPL-3.0-or-later"),
     (
         &[
             "agplv3",
             "agpl3",
+            "agpl30",
             "gnuafferogeneralpubliclicensev3",
             "gnuafferogeneralpubliclicensev30",
         ],
         "AGPL-3.0-only",
     ),
-    (&["agplv3+", "agpl3+"], "AGPL-3.0-or-later"),
+    (&["agplv3+", "agpl3+", "agpl30+"], "AGPL-3.0-or-later"),
     (
         &["bsd2clause", "simplifiedbsd", "freebsd", "bsd2"],
         "BSD-2-Clause",
@@ -641,6 +671,48 @@ mod tests {
             );
         }
         assert!(current_spdx("GPL-2").is_empty() && current_spdx("MIT").is_empty());
+        // Free-form names with a dotted version.
+        for (name, id) in [
+            ("GPL 2.0", "GPL-2.0-only"),
+            ("GPL2.0", "GPL-2.0-only"),
+            ("GPL 3.0+", "GPL-3.0-or-later"),
+            ("LGPL 3.0", "LGPL-3.0-only"),
+            ("AGPL 3.0", "AGPL-3.0-only"),
+            ("LGPL 2.1", "LGPL-2.1-only"),
+        ] {
+            assert_eq!(
+                policy(&[], &[id]).check(&l(&[name])),
+                Some(LicenseReason::Denied),
+                "{name}"
+            );
+        }
+        // Deprecated ids with an exception, and `-only+`.
+        for (old, allowed) in [
+            (
+                "GPL-2.0 WITH Classpath-exception-2.0",
+                "GPL-2.0-only WITH Classpath-exception-2.0",
+            ),
+            (
+                "GPL-2.0+ WITH Classpath-exception-2.0",
+                "GPL-2.0-or-later WITH Classpath-exception-2.0",
+            ),
+            ("eCos-2.0", "GPL-2.0-or-later WITH eCos-exception-2.0"),
+            (
+                "wxWindows",
+                "LGPL-2.0-or-later WITH WxWindows-exception-3.1",
+            ),
+            ("GPL-2.0-only+", "GPL-2.0-or-later"),
+        ] {
+            assert_eq!(policy(&[allowed], &[]).check(&l(&[old])), None, "{old}");
+        }
+        assert_eq!(
+            policy(&[], &["GPL-*"]).check(&l(&["eCos-2.0"])),
+            Some(LicenseReason::Denied)
+        );
+        assert_eq!(
+            policy(&[], &["LGPL-*"]).check(&l(&["wxWindows"])),
+            Some(LicenseReason::Denied)
+        );
         // X11 is its own SPDX license, not MIT.
         assert_eq!(
             policy(&["MIT"], &[]).check(&l(&["X11"])),

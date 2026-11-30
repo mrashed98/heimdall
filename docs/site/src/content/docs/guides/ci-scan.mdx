@@ -105,6 +105,11 @@ commas (or newlines in an action input).
   `Apache 2.0` and `MIT/X11` pass an allow list of `MIT,Apache-2.0`. A name
   that could mean several versions (`GPL`, `BSD License`) is compared as
   written.
+- Deprecated SPDX ids match their current ones: a bare GNU id (`GPL-2.0`,
+  `LGPL-2.0`, `GFDL-1.3`) is the `-only` id, one ending in `+` is the
+  `-or-later` id, and an id that named a GNU license with an exception
+  (`GPL-2.0-with-classpath-exception`, `eCos-2.0`, `wxWindows`) is that
+  license `WITH` the exception.
 - A package with no license data (or `NONE`, `NOASSERTION`) passes, unless
   `fail-on-unknown-license` is set.
 

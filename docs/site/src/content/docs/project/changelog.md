@@ -22,7 +22,8 @@ binaries, checksums, container image tags and the Helm chart of each version.
 - **License policy in CI.** `--license-allow`, `--license-deny` and
   `--fail-on-unknown-license` on `heimdall scan` and `heimdall gate`, and the
   same inputs on both actions, fail a build on a license the policy rejects.
-  Common names (`GPLv3`, `Apache 2.0`) match their SPDX ids.
+  Common names (`GPLv3`, `Apache 2.0`) and deprecated SPDX ids (`GPL-2.0`,
+  `LGPL-2.0+`) match their current SPDX ids.
 - **Debian point releases.** A package whose SBOM names a Debian point
   release (`distro=debian-10.6`) is now checked against OSV's `Debian:10`;
   before, OSV found nothing for it. **After upgrading**, a server watching
