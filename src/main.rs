@@ -202,8 +202,8 @@ struct ScanArgs {
     #[arg(long, default_value = "syft")]
     syft: PathBuf,
     /// Keep OSV's answers in this directory between runs: unchanged
-    /// advisories are not downloaded again, and when OSV is down answers up
-    /// to 7 days old are used
+    /// advisories are not downloaded again, and when OSV is down the cache
+    /// answers if it holds everything the scan needs from the last 7 days
     #[arg(long)]
     cache_dir: Option<PathBuf>,
 }

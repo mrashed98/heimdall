@@ -72,7 +72,7 @@ pub(super) struct Stored {
 }
 
 /// The stored rows of every advisory OSV reported. A scan without a server
-/// has none and passes an empty map to `osv_hits`.
+/// has none and passes an empty map.
 pub(super) async fn load_stored(
     pool: &PgPool,
     all: &[Vec<OsvHit>],
@@ -96,29 +96,18 @@ pub(super) async fn load_stored(
     .collect())
 }
 
-/// Turn OSV's answer into hits. Records are fetched only when the stored row
-/// is missing, older than OSV's `modified`, or lacks this component's fixed
-/// versions. A hit is never dropped: when its record cannot be fetched in
-/// time, the stored row's severity is used, and without a stored row the hit
-/// is kept as unknown and its purl is reported unverified. `known` holds
-/// records already in hand (a scan's cache), used instead of fetching them.
-/// Returns the hits, the unverified purls, and `known` plus the records it
-/// fetched.
-pub(super) async fn osv_hits(
+/// Each (advisory, component) pair in OSV's answer once, with what the
+/// stored row can tell us without a fetch.
+fn pairs<'a>(
     stored: &HashMap<String, Stored>,
-    known: &HashMap<String, Value>,
-    client: &OsvClient,
-    checked: &[Checked],
-    all: &[Vec<OsvHit>],
-    budget: Duration,
-) -> (Vec<Hit>, Vec<String>, HashMap<String, Value>) {
-    // (advisory, component) pairs, deduplicated, with what the stored row
-    // can tell us without a fetch.
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut pairs: Vec<Pair> = Vec::new();
+    checked: &'a [Checked],
+    all: &'a [Vec<OsvHit>],
+) -> Vec<Pair<'a>> {
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    let mut pairs = Vec::new();
     for (c, hits) in checked.iter().zip(all) {
         for hit in hits {
-            if !seen.insert((hit.id.clone(), c.purl.clone())) {
+            if !seen.insert((hit.id.as_str(), c.purl.as_str())) {
                 continue;
             }
             let reusable = stored
@@ -128,19 +117,39 @@ pub(super) async fn osv_hits(
             pairs.push(Pair { c, hit, reusable });
         }
     }
-    let to_fetch: Vec<String> = pairs
-        .iter()
-        .filter(|p| p.reusable.is_none() && !known.contains_key(&p.hit.id))
-        .map(|p| p.hit.id.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let mut records = fetch_records(client, to_fetch, budget).await;
-    records.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
+    pairs
+}
 
+/// The advisories whose records `osv_hits` needs: those the stored row is
+/// missing, older than OSV's `modified`, or lacks a component's fixed
+/// versions for.
+pub(super) fn records_needed(
+    stored: &HashMap<String, Stored>,
+    checked: &[Checked],
+    all: &[Vec<OsvHit>],
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for p in pairs(stored, checked, all) {
+        if p.reusable.is_none() && !ids.contains(&p.hit.id) {
+            ids.push(p.hit.id.clone());
+        }
+    }
+    ids
+}
+
+/// Turn OSV's answer into hits, with `records` (see `records_needed`). A hit
+/// is never dropped: when its record is missing, the stored row's severity
+/// is used, and without a stored row the hit is kept as unknown and its purl
+/// is reported unverified. Returns the hits and the unverified purls.
+pub(super) fn osv_hits(
+    stored: &HashMap<String, Stored>,
+    records: &HashMap<String, Value>,
+    checked: &[Checked],
+    all: &[Vec<OsvHit>],
+) -> (Vec<Hit>, Vec<String>) {
     let mut out = Vec::new();
     let mut unverified: Vec<String> = Vec::new();
-    for Pair { c, hit, reusable } in pairs {
+    for Pair { c, hit, reusable } in pairs(stored, checked, all) {
         let st = stored.get(&hit.id);
         let (sev, fixed_versions) = match (reusable, records.get(&hit.id)) {
             (Some(x), _) => x,
@@ -192,7 +201,7 @@ pub(super) async fn osv_hits(
             oath_ids,
         });
     }
-    (collapse_hits(out), unverified, records)
+    (collapse_hits(out), unverified)
 }
 
 /// Hits on one component that describe one vulnerability (see `collapse`)
@@ -259,8 +268,9 @@ fn stored_fixed(s: &Stored, name_key: &str) -> Option<Vec<String>> {
 }
 
 /// Fetch OSV records, `FETCH_CONCURRENCY` at a time, until `budget` runs
-/// out. Records that fail or are still pending at the deadline are left out
-/// of the map; the caller decides what a missing record means.
+/// out; no request starts after that. Records that fail or are still pending
+/// at the deadline are left out of the map; the caller decides what a
+/// missing record means.
 pub(super) async fn fetch_records(
     client: &OsvClient,
     ids: Vec<String>,
@@ -273,7 +283,7 @@ pub(super) async fn fetch_records(
     // (cheap: reqwest clients share one connection pool).
     let mut running = tokio::task::JoinSet::new();
     loop {
-        while running.len() < FETCH_CONCURRENCY {
+        while running.len() < FETCH_CONCURRENCY && tokio::time::Instant::now() < deadline {
             let Some(id) = queue.next() else { break };
             let client = client.clone();
             running.spawn(async move {
@@ -369,4 +379,33 @@ pub(super) async fn ghsa_hits(
         }
     }
     Ok((hits, unverified))
+}
+
+#[cfg(test)]
+mod tests {
+    use url::Url;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spent_budget_starts_no_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = OsvClient {
+            base: Url::parse(&server.uri()).unwrap(),
+            http: reqwest::Client::new(),
+        };
+        let ids = (0..FETCH_CONCURRENCY)
+            .map(|i| format!("GHSA-{i}"))
+            .collect();
+        assert!(fetch_records(&client, ids, Duration::ZERO).await.is_empty());
+        // Give a request that did start time to arrive before `expect` checks.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }

@@ -80,6 +80,43 @@ for name, mutate, says in MUTATIONS:
             failures.append(f"check_ci_sync.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
 
 
+# check_actions.py: each mutation of action.yml is a cache mistake a review
+# found; the first is the action as #76 first wrote it.
+def cache_step(doc, kind):
+    return find(doc["runs"]["steps"], lambda s: str(s.get("uses", "")).startswith(f"actions/cache/{kind}@"))
+
+
+def first_cache_action(doc):
+    steps = doc["runs"]["steps"]
+    steps.remove(cache_step(doc, "save"))
+    cache_step(doc, "restore")["uses"] = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+
+
+ACTION_MUTATIONS = [
+    ("cache saved only on success", first_cache_action, "saves only when the job succeeds"),
+    ("save without always()", lambda d: cache_step(d, "save").update({"if": "inputs.cache == 'true'"}), "needs `if: always()`"),
+    ("save under another key", lambda d: cache_step(d, "save")["with"].update({"key": "other"}), "has this save's `key` and `path`"),
+    ("catch-all restore key", lambda d: cache_step(d, "restore")["with"].update(
+        {"restore-keys": "heimdall-osv-${{ steps.osv-cache.outputs.prefix }}\nheimdall-osv-${{ runner.os }}-"}), "restore-keys"),
+]
+
+base = run([sys.executable, "scripts/check_actions.py"])
+if base.returncode != 0:
+    failures.append(f"check_actions.py fails on the real actions: {base.stdout.strip()}")
+action = yaml.safe_load((ROOT / "action.yml").read_text())
+for name, mutate, says in ACTION_MUTATIONS:
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        (tree / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts/check_actions.py", tree / "scripts/check_actions.py")
+        doc = copy.deepcopy(action)
+        mutate(doc)
+        (tree / "action.yml").write_text(yaml.safe_dump(doc))
+        r = run([sys.executable, str(tree / "scripts/check_actions.py")])
+        if r.returncode == 0 or says not in r.stdout:
+            failures.append(f"check_actions.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
+
+
 # review-status.sh posts the `review-pr` status on the exact commit reviewed.
 # A stand-in `gh` logs each call. Git runs with an environment built from
 # scratch: inherited GIT_DIR or GIT_INDEX_FILE (set inside git hooks) would

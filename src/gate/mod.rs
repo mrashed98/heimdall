@@ -31,7 +31,7 @@ use crate::purl::{name_key, OsvPackage};
 use crate::vuln::ghsa::GhsaClient;
 use crate::vuln::osv::OsvClient;
 use crate::{oath, AppState};
-use lookup::{checkable, ghsa_hits, load_stored, osv_hits};
+use lookup::{checkable, fetch_records, ghsa_hits, load_stored, osv_hits, records_needed};
 
 /// The whole gate answers within this, so a CI job never hangs on us.
 const TOTAL_BUDGET: Duration = Duration::from_secs(60);
@@ -180,15 +180,9 @@ pub async fn run(
             // OSV has answered: from here on its hits are kept whatever fails.
             let left = clients.total_budget.saturating_sub(started.elapsed());
             let stored = load_stored(pool, &all).await?;
-            let (hits, unverified, _) = osv_hits(
-                &stored,
-                &std::collections::HashMap::new(),
-                &clients.osv,
-                &checked,
-                &all,
-                left,
-            )
-            .await;
+            let needed = records_needed(&stored, &checked, &all);
+            let records = fetch_records(&clients.osv, needed, left).await;
+            let (hits, unverified) = osv_hits(&stored, &records, &checked, &all);
             (CheckSource::Osv, hits, unverified)
         }
         failed => {

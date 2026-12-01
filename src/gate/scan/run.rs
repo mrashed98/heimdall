@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 
+use super::records::blocking;
 use super::{
     output, scan, ScanOptions, ScanReport, ScanTarget, SCAN_OSV_BUDGET, SCAN_TOTAL_BUDGET,
 };
@@ -33,8 +34,8 @@ pub async fn run(run: &ScanRun, http: reqwest::Client) -> anyhow::Result<ScanRep
     let clients = GateClients::new(http, SCAN_OSV_BUDGET, SCAN_TOTAL_BUDGET);
     let now = crate::Clock::default().now();
     let report = scan(&clients, &run.target, &sbom, &run.opts, now).await?;
-    if let Some(c) = &run.opts.cache {
-        c.prune();
+    if let Some(c) = run.opts.cache.clone() {
+        blocking(move || c.prune()).await;
     }
 
     if let Some(p) = &run.sarif {

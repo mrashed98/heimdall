@@ -48,7 +48,7 @@ inputs:
     description: Fail the step when the verdict is unverified (the advisory databases could not answer for some packages). A scan that could not run fails the step whatever this says.
     default: "true"
   cache:
-    description: Keep OSV's answers between runs with actions/cache, so unchanged advisories are not downloaded again and, when OSV is down, answers up to 7 days old are used.
+    description: Keep OSV's answers between runs with actions/cache (needs runner 2.327.1 or later), so unchanged advisories are not downloaded again and, when OSV is down, the cache answers if it holds everything the scan needs from the last 7 days. Set false on older self-hosted runners.
     default: "true"
   github-token:
     description: Token for the GitHub Advisory Database fallback when OSV is down.
@@ -78,15 +78,29 @@ runs:
         echo "$RUNNER_TEMP/heimdall-bin" >> "$GITHUB_PATH"
         echo "$RUNNER_TEMP/syft-bin" >> "$GITHUB_PATH"
 
+    - name: Name the OSV cache
+      id: osv-cache
+      if: inputs.cache == 'true'
+      shell: bash
+      env:
+        IMAGE_REF: ${{ inputs.image-ref }}
+        SCAN_REF: ${{ inputs.scan-ref }}
+        SBOM: ${{ inputs.sbom }}
+      run: |
+        set -euo pipefail
+        if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+        target="$(printf '%s\0%s\0%s' "$IMAGE_REF" "$SCAN_REF" "$SBOM" | "${sum[@]}" | cut -c1-16)"
+        prefix="heimdall-osv-$RUNNER_OS-$GITHUB_JOB-$target-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
     - name: Restore the OSV cache
       if: inputs.cache == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/heimdall-osv-cache
-        key: heimdall-osv-${{ runner.os }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: |
-          heimdall-osv-${{ runner.os }}-${{ github.job }}-
-          heimdall-osv-${{ runner.os }}-
+        key: ${{ steps.osv-cache.outputs.key }}
+        restore-keys: ${{ steps.osv-cache.outputs.prefix }}
 
     - name: Heimdall scan
       id: scan
@@ -151,3 +165,10 @@ runs:
           *) exit "$code" ;;
         esac
         echo "heimdall scan: verdict $verdict, not failing the step (fail-build: $FAIL_BUILD, fail-on-unverified: $FAIL_ON_UNVERIFIED)"
+
+    - name: Save the OSV cache
+      if: always() && inputs.cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/heimdall-osv-cache
+        key: ${{ steps.osv-cache.outputs.key }}

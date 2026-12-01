@@ -6,8 +6,8 @@ description: Replace trivy-action with the Heimdall scan action. Scan an image o
 import { Aside } from '@astrojs/starlight/components';
 
 `heimdall scan` checks an image or a directory in CI on its own: syft lists the
-packages, OSV answers for each one (the GitHub Advisory Database when OSV is
-down), a license policy is applied, and the command exits **pass**, **fail** or
+packages, OSV answers for each one (when OSV is down, the
+[OSV cache](#osv-cache) or else the GitHub Advisory Database), a license policy is applied, and the command exits **pass**, **fail** or
 **unverified**. No Heimdall server, database or API key is involved, so it runs
 on GitHub-hosted runners too.
 
@@ -61,11 +61,11 @@ runners only (amd64 or arm64).
 | `license-deny` | empty | These licenses fail the build. |
 | `fail-on-unknown-license` | `false` | A component with no license data fails the build. |
 | `sarif-file` | empty | Write SARIF 2.1.0 here. |
-| `json-file` | empty | Write the full report as JSON here. |
+| `json-file` | empty | Write the full report as JSON here. Its `source` is `osv`, `cache` (with `cached_at`, when OSV gave the oldest cached answer used) or `ghsa`. |
 | `summary` | `true` | Add the report to the job summary. |
 | `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
 | `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
-| `cache` | `true` | Keep OSV's answers between runs with `actions/cache` (see [OSV cache](#osv-cache)). |
+| `cache` | `true` | Keep OSV's answers between runs with `actions/cache` (see [OSV cache](#osv-cache)). Needs runner 2.327.1 or later; set `false` on older self-hosted runners. |
 | `github-token` | `github.token` | Used for the GitHub Advisory Database fallback when OSV is down. |
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries; the repository must be public. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
@@ -153,19 +153,26 @@ So, as with Trivy, ignoring one CVE leaves the advisory's other CVEs in force;
 naming the `DSA-` or `DLA-` id ignores all of them. When OSV also reports a
 CVE's `DEBIAN-CVE-` record itself (Debian 12 and later), it joins that CVE's
 finding, so the CVE is still reported once. A finding nothing rates
-stays `unknown`, which ranks between `medium` and `low`.
+stays `unknown`, which ranks between `medium` and `low`. When a CVE's
+`DEBIAN-CVE-` record cannot be read, its finding is `unknown` and its package
+is unverified.
 
 ## OSV cache
 
 With `cache: true` (the default), the action keeps OSV's answers between
-runs with `actions/cache`. Each scan still asks OSV which advisories affect
-each package, so a new advisory is never missed, but an advisory record that
-has not changed since it was cached is not downloaded again.
+runs with `actions/cache`, saved after the scan whether it passed or failed.
+Each job and scan target has its own cache. Each scan still asks OSV which
+advisories affect each package, so a new advisory is never missed, but an
+advisory record that is still the version OSV reports is not downloaded
+again. A Debian CVE record, whose version OSV does not report, is downloaded
+again after a day.
 
-When OSV is down, a scan whose packages all have a cached answer less than 7
-days old uses the cache: the report says so and gives the date of the oldest
-answer it used. Otherwise the scan falls back to the GitHub Advisory
-Database, as without the cache. Entries not written for 30 days are deleted.
+When OSV is down, the scan uses the cache only if it holds, from the last 7
+days, an answer for every package and every advisory record those answers
+need; it makes no request to OSV. The report then says so and gives the date
+of the oldest answer used. Otherwise the scan falls back to the GitHub
+Advisory Database, as without the cache. Files no scan wrote or used for 30
+days are deleted.
 
 Outside the action, pass `--cache-dir DIR` and keep `DIR` between runs.
 

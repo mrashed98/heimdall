@@ -6,13 +6,14 @@
 //!   advisory ids and their `modified`), with when it was asked.
 //! - `records/`: one advisory record, with when it was fetched.
 //!
-//! File names are SHA-256 hashes of the key, so no id or package name can
-//! reach outside the directory. Each write goes to a temporary file that is
-//! then renamed, so a reader never sees half a file.
+//! Each file is `<SHA-256 of its key>.json`, written whole to a temporary
+//! file and renamed. A file's modification time is when a scan last wrote
+//! or used it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
@@ -23,12 +24,22 @@ use sha2::{Digest, Sha256};
 use crate::purl::OsvPackage;
 use crate::vuln::osv::OsvHit;
 
-/// Entries not written for this long are deleted by `prune`.
-pub const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Files no scan wrote or used for this long are deleted by `prune`.
+const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
 
 #[derive(Debug, Clone)]
 pub struct OsvCache {
     dir: PathBuf,
+}
+
+/// Which cached copy of a record may be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Want {
+    /// Exactly the version OSV reports now.
+    Modified(DateTime<Utc>),
+    /// Any version fetched less than this long ago (OSV did not say which
+    /// version is current).
+    FetchedWithin(Duration),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,73 +66,94 @@ impl OsvCache {
         })
     }
 
-    /// What OSV last answered for `pkg`, and when, if that is less than
-    /// `max_age` before `now`.
-    pub fn package(
+    /// What OSV answered for each of `pkgs`, and when the oldest answer was
+    /// given; None unless every answer is less than `max_age` old.
+    pub(super) fn packages(
         &self,
-        pkg: &OsvPackage,
+        pkgs: &[OsvPackage],
         now: DateTime<Utc>,
         max_age: Duration,
-    ) -> Option<(Vec<OsvHit>, DateTime<Utc>)> {
-        let e: PackageEntry = self.read(&self.package_path(pkg))?;
-        fresh(e.asked_at, now, max_age).then_some((e.vulns, e.asked_at))
+    ) -> Option<(Vec<Vec<OsvHit>>, DateTime<Utc>)> {
+        let mut all = Vec::with_capacity(pkgs.len());
+        let mut oldest = now;
+        for pkg in pkgs {
+            let path = self.package_path(pkg);
+            let e: PackageEntry =
+                read(&path).filter(|e: &PackageEntry| fresh(e.asked_at, now, max_age))?;
+            touch(&path);
+            oldest = oldest.min(e.asked_at);
+            all.push(e.vulns);
+        }
+        Some((all, oldest))
     }
 
-    pub fn put_package(&self, pkg: &OsvPackage, vulns: &[OsvHit], now: DateTime<Utc>) {
-        let e = PackageEntry {
-            asked_at: now,
-            vulns: vulns.to_vec(),
-        };
-        self.write(&self.package_path(pkg), &e);
-    }
-
-    /// The cached record of `id` when its `modified` is at least
-    /// `modified` (it is the version OSV reports now).
-    pub fn record_as_new_as(&self, id: &str, modified: DateTime<Utc>) -> Option<Value> {
-        let e: RecordEntry = self.read(&self.record_path(id))?;
-        let cached = e.record["modified"]
-            .as_str()?
-            .parse::<DateTime<Utc>>()
-            .ok()?;
-        (cached >= modified).then_some(e.record)
-    }
-
-    /// The cached record of `id` if it was fetched less than `max_age`
-    /// before `now`, for records whose current `modified` is not known.
-    pub fn record_fetched_since(
+    pub(super) fn put_packages<'a>(
         &self,
-        id: &str,
+        answers: impl IntoIterator<Item = (&'a OsvPackage, &'a [OsvHit])>,
         now: DateTime<Utc>,
-        max_age: Duration,
-    ) -> Option<Value> {
-        let e: RecordEntry = self.read(&self.record_path(id))?;
-        fresh(e.fetched_at, now, max_age).then_some(e.record)
+    ) {
+        for (pkg, vulns) in answers {
+            let e = PackageEntry {
+                asked_at: now,
+                vulns: vulns.to_vec(),
+            };
+            write(&self.package_path(pkg), &e);
+        }
     }
 
-    pub fn put_record(&self, id: &str, record: &Value, now: DateTime<Utc>) {
-        let e = RecordEntry {
-            fetched_at: now,
-            record: record.clone(),
-        };
-        self.write(&self.record_path(id), &e);
+    /// The cached records of `wanted` that are the version asked for.
+    pub(super) fn records(
+        &self,
+        wanted: &[(String, Want)],
+        now: DateTime<Utc>,
+    ) -> HashMap<String, Value> {
+        let mut out = HashMap::new();
+        for (id, want) in wanted {
+            let path = self.record_path(id);
+            let Some(e) = read::<RecordEntry>(&path) else {
+                continue;
+            };
+            let usable = e.record["id"].as_str() == Some(id)
+                && match want {
+                    Want::Modified(m) => modified(&e.record) == Some(*m),
+                    Want::FetchedWithin(age) => fresh(e.fetched_at, now, *age),
+                };
+            if usable {
+                touch(&path);
+                out.insert(id.clone(), e.record);
+            }
+        }
+        out
     }
 
-    /// Delete entries whose files were last written more than `KEEP` ago,
-    /// so the directory does not grow without end. Errors are ignored: a
-    /// file left behind is only disk space.
+    pub(super) fn put_records(&self, records: &HashMap<String, Value>, now: DateTime<Utc>) {
+        for (id, record) in records {
+            let e = RecordEntry {
+                fetched_at: now,
+                record: record.clone(),
+            };
+            write(&self.record_path(id), &e);
+        }
+    }
+
+    /// Delete this cache's files that no scan wrote or used for `KEEP`, or
+    /// that are dated in the future. Other files are left alone. Errors are
+    /// ignored: a file left behind is only disk space.
     pub fn prune(&self) {
         for sub in ["packages", "records"] {
             let Ok(dir) = std::fs::read_dir(self.dir.join(sub)) else {
                 continue;
             };
             for entry in dir.flatten() {
-                let old = entry
+                if !ours(&entry.file_name().to_string_lossy()) {
+                    continue;
+                }
+                let stale = entry
                     .metadata()
                     .and_then(|m| m.modified())
                     .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > KEEP);
-                if old {
+                    .is_some_and(|t| t.elapsed().map_or(true, |age| age > KEEP));
+                if stale {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -136,34 +168,42 @@ impl OsvCache {
     fn record_path(&self, id: &str) -> PathBuf {
         self.dir.join("records").join(hashed(id))
     }
+}
 
-    /// A missing, unreadable or malformed entry is a miss, never an error:
-    /// the answer is then asked of OSV again.
-    fn read<T: for<'de> Deserialize<'de>>(&self, path: &Path) -> Option<T> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-    }
+fn modified(record: &Value) -> Option<DateTime<Utc>> {
+    record["modified"].as_str()?.parse().ok()
+}
 
-    /// A failed write only costs a later OSV request, so it is reported and
-    /// the scan goes on.
-    fn write<T: Serialize>(&self, path: &Path, value: &T) {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_extension(format!("tmp.{}.{n}", std::process::id()));
-        let result = (|| -> anyhow::Result<()> {
-            std::fs::write(&tmp, serde_json::to_vec(value)?)?;
-            std::fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        if let Err(e) = result {
-            eprintln!(
-                "heimdall scan: osv cache: writing {}: {e:#}",
-                path.display()
-            );
-        }
+/// A missing, unreadable or malformed entry is a miss, never an error.
+fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A failed write only costs a later OSV request, so it is reported and
+/// the scan goes on.
+fn write<T: Serialize>(path: &Path, value: &T) {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{n}", std::process::id()));
+    let result = serde_json::to_vec(value)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| Ok(std::fs::write(&tmp, bytes)?))
+        .and_then(|()| Ok(std::fs::rename(&tmp, path)?));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!(
+            "heimdall scan: osv cache: writing {}: {e:#}",
+            path.display()
+        );
     }
+}
+
+/// Mark a file as used now, so `prune` keeps it.
+fn touch(path: &Path) {
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(SystemTime::now()));
 }
 
 fn fresh(at: DateTime<Utc>, now: DateTime<Utc>, max_age: Duration) -> bool {
@@ -178,6 +218,16 @@ fn hashed(key: &str) -> String {
         + ".json"
 }
 
+/// A name `write` gives a file: `<hash>.json`, or `<hash>.tmp.<pid>.<n>`
+/// for one a crashed write left behind.
+fn ours(name: &str) -> bool {
+    let Some((hash, rest)) = name.split_at_checked(64) else {
+        return false;
+    };
+    hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && (rest == ".json" || rest.starts_with(".tmp."))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -188,57 +238,96 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn pkg() -> OsvPackage {
+    fn pkg(version: &str) -> OsvPackage {
         OsvPackage {
             ecosystem: "npm".into(),
             name: "widget".into(),
-            version: "1.2.0".into(),
+            version: version.into(),
         }
     }
 
     const DAY: Duration = Duration::from_secs(24 * 3600);
 
     #[test]
-    fn package_answers_expire() {
+    fn package_answers_expire_and_every_package_must_have_one() {
         let dir = tempfile::tempdir().unwrap();
         let c = OsvCache::open(dir.path()).unwrap();
         let hits = vec![OsvHit {
             id: "GHSA-a".into(),
             modified: at("2026-05-01T00:00:00Z"),
         }];
-        c.put_package(&pkg(), &hits, at("2026-12-01T00:00:00Z"));
-        let got = c.package(&pkg(), at("2026-12-03T00:00:00Z"), 7 * DAY);
-        assert_eq!(got, Some((hits, at("2026-12-01T00:00:00Z"))));
-        assert_eq!(c.package(&pkg(), at("2026-12-09T00:00:00Z"), 7 * DAY), None);
-        let other = OsvPackage {
-            version: "1.2.1".into(),
-            ..pkg()
-        };
-        assert_eq!(c.package(&other, at("2026-12-01T00:00:00Z"), 7 * DAY), None);
+        let p = pkg("1.2.0");
+        c.put_packages([(&p, hits.as_slice())], at("2026-12-01T00:00:00Z"));
+        let got = c.packages(
+            std::slice::from_ref(&p),
+            at("2026-12-03T00:00:00Z"),
+            7 * DAY,
+        );
+        assert_eq!(got, Some((vec![hits], at("2026-12-01T00:00:00Z"))));
+        assert_eq!(
+            c.packages(
+                std::slice::from_ref(&p),
+                at("2026-12-09T00:00:00Z"),
+                7 * DAY
+            ),
+            None
+        );
+        assert_eq!(
+            c.packages(&[p, pkg("1.2.1")], at("2026-12-02T00:00:00Z"), 7 * DAY),
+            None
+        );
     }
 
     #[test]
-    fn a_record_is_reused_only_while_as_new_as_osv_says() {
+    fn a_record_is_reused_only_as_the_version_osv_reports() {
         let dir = tempfile::tempdir().unwrap();
         let c = OsvCache::open(dir.path()).unwrap();
         let rec = json!({"id": "GHSA-a", "modified": "2026-05-01T00:00:00Z"});
-        c.put_record("GHSA-a", &rec, at("2026-12-01T00:00:00Z"));
+        let now = at("2026-12-01T00:00:00Z");
+        c.put_records(&HashMap::from([("GHSA-a".to_string(), rec.clone())]), now);
+        let get = |want: Want, now: &str| {
+            c.records(&[("GHSA-a".into(), want)], at(now))
+                .remove("GHSA-a")
+        };
         assert_eq!(
-            c.record_as_new_as("GHSA-a", at("2026-05-01T00:00:00Z")),
+            get(
+                Want::Modified(at("2026-05-01T00:00:00Z")),
+                "2026-12-01T00:00:00Z"
+            ),
             Some(rec.clone())
         );
         assert_eq!(
-            c.record_as_new_as("GHSA-a", at("2026-06-01T00:00:00Z")),
+            get(
+                Want::Modified(at("2026-06-01T00:00:00Z")),
+                "2026-12-01T00:00:00Z"
+            ),
             None
         );
         assert_eq!(
-            c.record_fetched_since("GHSA-a", at("2026-12-01T12:00:00Z"), DAY),
+            get(
+                Want::Modified(at("2026-04-01T00:00:00Z")),
+                "2026-12-01T00:00:00Z"
+            ),
+            None,
+            "a later version is not trusted either"
+        );
+        assert_eq!(
+            get(Want::FetchedWithin(DAY), "2026-12-01T12:00:00Z"),
             Some(rec)
         );
-        assert_eq!(
-            c.record_fetched_since("GHSA-a", at("2026-12-02T12:00:00Z"), DAY),
-            None
-        );
+        assert_eq!(get(Want::FetchedWithin(DAY), "2026-12-02T12:00:00Z"), None);
+    }
+
+    #[test]
+    fn a_record_filed_under_another_id_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = OsvCache::open(dir.path()).unwrap();
+        let m = "2026-05-01T00:00:00Z";
+        let other = json!({"id": "GHSA-b", "modified": m});
+        c.put_records(&HashMap::from([("GHSA-a".to_string(), other)]), at(m));
+        assert!(c
+            .records(&[("GHSA-a".into(), Want::Modified(at(m)))], at(m))
+            .is_empty());
     }
 
     #[test]
@@ -246,11 +335,69 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = OsvCache::open(dir.path()).unwrap();
         std::fs::write(c.record_path("GHSA-a"), b"{not json").unwrap();
-        assert_eq!(
-            c.record_as_new_as("GHSA-a", at("2026-01-01T00:00:00Z")),
-            None
-        );
+        let m = at("2026-01-01T00:00:00Z");
+        assert!(c
+            .records(&[("GHSA-a".into(), Want::Modified(m))], m)
+            .is_empty());
         let p = c.record_path("../../etc/passwd");
         assert_eq!(p.parent().unwrap(), dir.path().join("records"));
+    }
+
+    #[test]
+    fn prune_deletes_only_its_own_stale_files_and_keeps_used_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = OsvCache::open(dir.path()).unwrap();
+        let m = "2026-05-01T00:00:00Z";
+        let rec = json!({"id": "GHSA-a", "modified": m});
+        c.put_records(&HashMap::from([("GHSA-a".to_string(), rec)]), at(m));
+        c.put_records(
+            &HashMap::from([("GHSA-b".to_string(), json!({"id": "GHSA-b", "modified": m}))]),
+            at(m),
+        );
+        let records = dir.path().join("records");
+        let foreign = records.join("README.md");
+        std::fs::write(&foreign, "not ours").unwrap();
+        let set_age = |p: &Path, t: SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        let old = SystemTime::now() - 40 * DAY;
+        for p in [
+            c.record_path("GHSA-a"),
+            c.record_path("GHSA-b"),
+            foreign.clone(),
+        ] {
+            set_age(&p, old);
+        }
+        let future = SystemTime::now() + 400 * DAY;
+        let tmp = records.join(format!("{}.tmp.1.0", "0".repeat(64)));
+        std::fs::write(&tmp, "").unwrap();
+        set_age(&tmp, future);
+
+        // A scan uses GHSA-a: it stays.
+        assert_eq!(
+            c.records(&[("GHSA-a".into(), Want::Modified(at(m)))], at(m))
+                .len(),
+            1
+        );
+        c.prune();
+        assert!(c.record_path("GHSA-a").exists());
+        assert!(!c.record_path("GHSA-b").exists());
+        assert!(!tmp.exists(), "a future date is stale");
+        assert!(foreign.exists());
+    }
+
+    #[test]
+    fn ours_matches_only_written_names() {
+        let h = "a".repeat(64);
+        assert!(ours(&format!("{h}.json")));
+        assert!(ours(&format!("{h}.tmp.12.3")));
+        assert!(!ours("README.md"));
+        assert!(!ours(&format!("{}.json", "A".repeat(64))));
+        assert!(!ours(&format!("{h}.txt")));
     }
 }
