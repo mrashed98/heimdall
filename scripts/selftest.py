@@ -81,23 +81,54 @@ for name, mutate, says in MUTATIONS:
 
 
 # check_actions.py: each mutation of action.yml is a cache mistake a review
-# found; the first is the action as #76 first wrote it.
+# found; the first is #76's first action.yml, its cache step as committed.
 def cache_step(doc, kind):
     return find(doc["runs"]["steps"], lambda s: str(s.get("uses", "")).startswith(f"actions/cache/{kind}@"))
 
 
+FIRST_CACHE_STEP = {
+    "name": "Restore the OSV cache",
+    "if": "inputs.cache == 'true'",
+    "uses": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+    "with": {
+        "path": "${{ runner.temp }}/heimdall-osv-cache",
+        "key": "heimdall-osv-${{ runner.os }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}",
+        "restore-keys": "heimdall-osv-${{ runner.os }}-${{ github.job }}-\nheimdall-osv-${{ runner.os }}-\n",
+    },
+}
+
+
 def first_cache_action(doc):
     steps = doc["runs"]["steps"]
+    i = steps.index(find(steps, lambda s: s.get("id") == "osv-cache"))
+    steps[i:i + 2] = [copy.deepcopy(FIRST_CACHE_STEP)]
     steps.remove(cache_step(doc, "save"))
-    cache_step(doc, "restore")["uses"] = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+
+
+def move_restore_last(doc):
+    steps = doc["runs"]["steps"]
+    steps.append(steps.pop(steps.index(cache_step(doc, "restore"))))
+
+
+def both_keys(doc, key):
+    for kind in ("restore", "save"):
+        cache_step(doc, kind)["with"]["key"] = key
 
 
 ACTION_MUTATIONS = [
-    ("cache saved only on success", first_cache_action, "saves only when the job succeeds"),
+    ("#76's first cache step", first_cache_action, "saves only when the job succeeds"),
+    ("#76's first cache step", first_cache_action, "2 restore-keys"),
     ("save without always()", lambda d: cache_step(d, "save").update({"if": "inputs.cache == 'true'"}), "needs `if: always()`"),
     ("save under another key", lambda d: cache_step(d, "save")["with"].update({"key": "other"}), "has this save's `key` and `path`"),
-    ("catch-all restore key", lambda d: cache_step(d, "restore")["with"].update(
-        {"restore-keys": "heimdall-osv-${{ steps.osv-cache.outputs.prefix }}\nheimdall-osv-${{ runner.os }}-"}), "restore-keys"),
+    ("save of another path", lambda d: cache_step(d, "save")["with"].update({"path": "/elsewhere"}), "has this save's `key` and `path`"),
+    ("restore after the save", move_restore_last, "no earlier actions/cache/restore"),
+    ("catch-all restore key", lambda d: cache_step(d, "restore")["with"].update({"restore-keys": "heimdall-osv-"}),
+     "comes from another step than the key"),
+    ("written restore key broader than the key",
+     lambda d: (both_keys(d, "osv-${{ github.job }}-${{ github.run_id }}"),
+                cache_step(d, "restore")["with"].update({"restore-keys": "osv-"})), "more than the key's run part"),
+    ("constant key", lambda d: (both_keys(d, "heimdall-osv"), cache_step(d, "restore")["with"].pop("restore-keys")),
+     "does not change per run"),
 ]
 
 base = run([sys.executable, "scripts/check_actions.py"])
@@ -106,15 +137,40 @@ if base.returncode != 0:
 action = yaml.safe_load((ROOT / "action.yml").read_text())
 for name, mutate, says in ACTION_MUTATIONS:
     with tempfile.TemporaryDirectory() as tmp:
-        tree = pathlib.Path(tmp)
-        (tree / "scripts").mkdir()
-        shutil.copy2(ROOT / "scripts/check_actions.py", tree / "scripts/check_actions.py")
         doc = copy.deepcopy(action)
         mutate(doc)
-        (tree / "action.yml").write_text(yaml.safe_dump(doc))
-        r = run([sys.executable, str(tree / "scripts/check_actions.py")])
+        broken = pathlib.Path(tmp) / "action.yml"
+        broken.write_text(yaml.safe_dump(doc))
+        r = run([sys.executable, "scripts/check_actions.py", str(broken)])
         if r.returncode == 0 or says not in r.stdout:
             failures.append(f"check_actions.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
+
+# The action's cache key: one per job and scan target, a new one each run,
+# restored by the same key without its run part.
+naming = find(action["runs"]["steps"], lambda s: s.get("id") == "osv-cache")
+
+
+def cache_key(**target):
+    with tempfile.TemporaryDirectory() as tmp:
+        out = pathlib.Path(tmp) / "out"
+        env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "RUNNER_OS": "Linux", "GITHUB_JOB": "scan",
+               "GITHUB_RUN_ID": target.pop("run", "7"), "GITHUB_RUN_ATTEMPT": "1",
+               "IMAGE_REF": "", "SCAN_REF": ".", "SBOM": "", **target}
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", naming["run"]],
+                           env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            failures.append(f"action.yml {naming['name']}: exit {r.returncode}: {r.stderr.strip()}")
+            return {}
+        return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+here, there, image = cache_key(), cache_key(SCAN_REF="web"), cache_key(IMAGE_REF="app:1")
+if len({here.get("prefix"), there.get("prefix"), image.get("prefix")}) != 3:
+    failures.append(f"action.yml cache key: two scan targets share a prefix: {here}, {there}, {image}")
+if here != cache_key() or here.get("key") == cache_key(run="8").get("key"):
+    failures.append("action.yml cache key: not the same for the same target and run, or not new for a new run")
+if not here.get("key", "").startswith(here.get("prefix") or "\0"):
+    failures.append(f"action.yml cache key: the restore prefix is not the start of the key: {here}")
 
 
 # review-status.sh posts the `review-pr` status on the exact commit reviewed.

@@ -50,8 +50,8 @@ pub const SCAN_TOTAL_BUDGET: Duration = Duration::from_secs(300);
 #[serde(tag = "source", rename_all = "lowercase")]
 pub enum ScanSource {
     Osv,
-    /// OSV was down; the cache's answers were used, the oldest given by OSV
-    /// at `cached_at`.
+    /// OSV was down; the cache's answers were used, the oldest package
+    /// answer given by OSV at `cached_at`.
     Cache {
         cached_at: DateTime<Utc>,
     },
@@ -356,7 +356,8 @@ fn complete(vulns: &[OsvHit], records: &HashMap<String, Value>) -> bool {
     })
 }
 
-/// The scan from the cache alone, and when OSV gave the oldest answer used;
+/// The scan from the cache alone, and when OSV gave the oldest package
+/// answer used;
 /// None unless the cache holds a recent answer for every package and every
 /// record those answers need.
 async fn offline(

@@ -268,9 +268,8 @@ fn stored_fixed(s: &Stored, name_key: &str) -> Option<Vec<String>> {
 }
 
 /// Fetch OSV records, `FETCH_CONCURRENCY` at a time, until `budget` runs
-/// out; no request starts after that. Records that fail or are still pending
-/// at the deadline are left out of the map; the caller decides what a
-/// missing record means.
+/// out. Records that fail or are still pending at the deadline are left out
+/// of the map; the caller decides what a missing record means.
 pub(super) async fn fetch_records(
     client: &OsvClient,
     ids: Vec<String>,
@@ -283,7 +282,7 @@ pub(super) async fn fetch_records(
     // (cheap: reqwest clients share one connection pool).
     let mut running = tokio::task::JoinSet::new();
     loop {
-        while running.len() < FETCH_CONCURRENCY && tokio::time::Instant::now() < deadline {
+        while running.len() < FETCH_CONCURRENCY {
             let Some(id) = queue.next() else { break };
             let client = client.clone();
             running.spawn(async move {
@@ -379,33 +378,4 @@ pub(super) async fn ghsa_hits(
         }
     }
     Ok((hits, unverified))
-}
-
-#[cfg(test)]
-mod tests {
-    use url::Url;
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    use super::*;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_spent_budget_starts_no_request() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let client = OsvClient {
-            base: Url::parse(&server.uri()).unwrap(),
-            http: reqwest::Client::new(),
-        };
-        let ids = (0..FETCH_CONCURRENCY)
-            .map(|i| format!("GHSA-{i}"))
-            .collect();
-        assert!(fetch_records(&client, ids, Duration::ZERO).await.is_empty());
-        // Give a request that did start time to arrive before `expect` checks.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
 }

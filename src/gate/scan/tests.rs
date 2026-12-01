@@ -655,3 +655,39 @@ fn target_is_an_image_unless_it_names_a_directory_or_source() {
     );
     assert_eq!(t("dir:web").syft_args(), ["dir:web"]);
 }
+
+#[tokio::test]
+async fn a_package_whose_debian_cve_record_is_missing_is_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = cached(dir.path(), Severity::Critical);
+    let osv = osv_with_debian_advisories(&["DEBIAN-CVE-2026-7"]).await;
+    scan_debian_on(&clients(&osv), &o, "2026-11-30").await;
+    let pkg = crate::purl::osv_package(DEB).unwrap();
+    let cache = o.cache.as_ref().unwrap();
+    assert_eq!(cache.packages(&[pkg], day("2026-11-30"), OFFLINE_AGE), None);
+}
+
+#[tokio::test]
+async fn osv_down_with_an_expired_debian_cve_record_does_not_use_the_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = cached(dir.path(), Severity::Critical);
+    let osv = osv_with_debian_advisories(&[]).await;
+    let t = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let doc = json!({"bomFormat": "CycloneDX", "components": [{"purl": DEB}]});
+    let sbom = crate::ingest::sbom::parse(doc.to_string().as_bytes()).unwrap();
+    let target = ScanTarget::Image("debian:10".into());
+    // The second scan reuses the DEBIAN-CVE records (under a day old) and
+    // rewrites the package answer, so a week later the answer is still
+    // fresh but the records it needs are not.
+    for at in ["2026-11-23T00:00:00Z", "2026-11-23T20:00:00Z"] {
+        scan(&clients(&osv), &target, &sbom, &o, t(at))
+            .await
+            .unwrap();
+    }
+    let off = osv_down().await;
+    let r = scan(&down(&off), &target, &sbom, &o, t("2026-11-30T10:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(r.source, ScanSource::Ghsa);
+    assert_eq!(r.verdict, Verdict::Unverified);
+}

@@ -61,7 +61,7 @@ runners only (amd64 or arm64).
 | `license-deny` | empty | These licenses fail the build. |
 | `fail-on-unknown-license` | `false` | A component with no license data fails the build. |
 | `sarif-file` | empty | Write SARIF 2.1.0 here. |
-| `json-file` | empty | Write the full report as JSON here. Its `source` is `osv`, `cache` (with `cached_at`, when OSV gave the oldest cached answer used) or `ghsa`. |
+| `json-file` | empty | Write the full report as JSON here. Its `source` is `osv`, `cache` (with `cached_at`, when OSV gave the oldest package answer used) or `ghsa`. |
 | `summary` | `true` | Add the report to the job summary. |
 | `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
 | `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
@@ -161,7 +161,8 @@ is unverified.
 
 With `cache: true` (the default), the action keeps OSV's answers between
 runs with `actions/cache`, saved after the scan whether it passed or failed.
-Each job and scan target has its own cache. Each scan still asks OSV which
+Each job and scan target has its own cache; matrix legs of one job that scan
+the same target share it, and only the first to finish saves it. Each scan still asks OSV which
 advisories affect each package, so a new advisory is never missed, but an
 advisory record that is still the version OSV reports is not downloaded
 again. A Debian CVE record, whose version OSV does not report, is downloaded
@@ -170,7 +171,8 @@ again after a day.
 When OSV is down, the scan uses the cache only if it holds, from the last 7
 days, an answer for every package and every advisory record those answers
 need; it makes no request to OSV. The report then says so and gives the date
-of the oldest answer used. Otherwise the scan falls back to the GitHub
+of the oldest package answer used (an advisory record it used may be older,
+within the 7 days). Otherwise the scan falls back to the GitHub
 Advisory Database, as without the cache. Files no scan wrote or used for 30
 days are deleted.
 

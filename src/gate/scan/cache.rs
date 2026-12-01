@@ -263,7 +263,7 @@ mod tests {
             at("2026-12-03T00:00:00Z"),
             7 * DAY,
         );
-        assert_eq!(got, Some((vec![hits], at("2026-12-01T00:00:00Z"))));
+        assert_eq!(got, Some((vec![hits.clone()], at("2026-12-01T00:00:00Z"))));
         assert_eq!(
             c.packages(
                 std::slice::from_ref(&p),
@@ -273,9 +273,16 @@ mod tests {
             None
         );
         assert_eq!(
-            c.packages(&[p, pkg("1.2.1")], at("2026-12-02T00:00:00Z"), 7 * DAY),
+            c.packages(
+                &[p.clone(), pkg("1.2.1")],
+                at("2026-12-02T00:00:00Z"),
+                7 * DAY
+            ),
             None
         );
+        // An answer dated after `now` is stale, however long it would last.
+        c.put_packages([(&p, hits.as_slice())], at("2027-01-01T00:00:00Z"));
+        assert_eq!(c.packages(&[p], at("2026-12-02T00:00:00Z"), 7 * DAY), None);
     }
 
     #[test]
