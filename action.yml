@@ -48,7 +48,7 @@ inputs:
     description: Fail the step when the verdict is unverified (the advisory databases could not answer for some packages). A scan that could not run fails the step whatever this says.
     default: "true"
   cache:
-    description: Keep OSV's answers between runs with actions/cache (needs runner 2.327.1 or later), so unchanged advisories are not downloaded again and, when OSV is down, the cache answers if it holds everything the scan needs from the last 7 days. Set false on older self-hosted runners.
+    description: Keep OSV's answers between runs with actions/cache/restore and actions/cache/save (needs runner 2.327.1 or later), so unchanged advisories are not downloaded again and, when OSV is down, the cache answers if it holds everything the scan needs from the last 7 days. Set false on older self-hosted runners.
     default: "true"
   github-token:
     description: Token for the GitHub Advisory Database fallback when OSV is down.

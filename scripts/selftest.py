@@ -151,6 +151,10 @@ ACTION_MUTATIONS = [
     ("restore key from another step", lambda d: cache_step(d, "restore")["with"].update(
         {"restore-keys": "${{ steps.scan.outputs.verdict }}"}), "comes from another step than the key"),
     ("key without the attempt", lambda d: literal_keys(d, "osv-${{ github.run_id }}"), "does not name both run_id and run_attempt"),
+    ("save under !(always())", lambda d: cache_step(d, "save").update({"if": "!(always())"}), "needs `if: always()`"),
+    ("written restore key keeping the attempt",
+     lambda d: literal_keys(d, "osv-${{ github.run_attempt }}-${{ github.run_id }}", "osv-${{ github.run_attempt }}-"),
+     "keeps part of the key's run part"),
     ("save under ! always()", lambda d: cache_step(d, "save").update({"if": "! always()"}), "needs `if: always()`"),
     ("written restore key not ending at a separator",
      lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-${{ github.job }}"), "does not end at a separator"),

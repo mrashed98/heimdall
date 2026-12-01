@@ -65,7 +65,7 @@ runners only (amd64 or arm64).
 | `summary` | `true` | Add the report to the job summary. |
 | `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
 | `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
-| `cache` | `true` | Keep OSV's answers between runs with `actions/cache` (see [OSV cache](#osv-cache)). Needs runner 2.327.1 or later; set `false` on older self-hosted runners. |
+| `cache` | `true` | Keep OSV's answers between runs with `actions/cache/restore` and `actions/cache/save` (see [OSV cache](#osv-cache)). Needs runner 2.327.1 or later; set `false` on older self-hosted runners. |
 | `github-token` | `github.token` | Used for the GitHub Advisory Database fallback when OSV is down. |
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries; the repository must be public. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
@@ -160,7 +160,8 @@ is unverified.
 ## OSV cache
 
 With `cache: true` (the default), the action keeps OSV's answers between
-runs with `actions/cache`, saved after the scan whether it passed or failed.
+runs: `actions/cache/restore` before the scan, and `actions/cache/save` after
+it whether it passed or failed.
 The cache is keyed by workflow name, job id, runner OS and scan target, so
 some runs share one: matrix legs of one job on one OS that scan the same
 target (only the first to finish saves it), two workflows with the same

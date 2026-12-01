@@ -17,7 +17,7 @@ In a composite action:
 - a key written out names `run_id` and `run_attempt` (else a later run or a
   re-run cannot save), and its restore key is that key without them, ending
   at a separator (so `c-build-` is not cut to `c-build`, which also matches
-  `c-buildx-...`; a job id like `build-arm` still starts with `c-build-`).
+  `c-buildx-...`; job `build-arm`'s keys still start with `c-build-`).
 - a key a step makes (`steps.<id>.outputs`) is shell, which this does not
   read: its restore key must be another output of the same step, and the
   values are checked by running the step (selftest.py does for the scan
