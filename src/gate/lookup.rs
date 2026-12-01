@@ -128,9 +128,10 @@ pub(super) fn records_needed(
     checked: &[Checked],
     all: &[Vec<OsvHit>],
 ) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut ids: Vec<String> = Vec::new();
     for p in pairs(stored, checked, all) {
-        if p.reusable.is_none() && !ids.contains(&p.hit.id) {
+        if p.reusable.is_none() && seen.insert(p.hit.id.as_str()) {
             ids.push(p.hit.id.clone());
         }
     }

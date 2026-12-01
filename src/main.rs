@@ -203,7 +203,8 @@ struct ScanArgs {
     syft: PathBuf,
     /// Keep OSV's answers in this directory between runs: unchanged
     /// advisories are not downloaded again, and when OSV is down the cache
-    /// answers if it holds everything the scan needs from the last 7 days
+    /// answers if it holds an answer from the last 7 days for every package
+    /// and every record those answers need
     #[arg(long)]
     cache_dir: Option<PathBuf>,
 }

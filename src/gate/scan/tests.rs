@@ -300,10 +300,19 @@ async fn ignoring_one_cve_of_a_debian_advisory_keeps_the_others() {
         "CVE-2026-7 is critical and not ignored"
     );
     o.ignore = ignore("CVE-2026-7");
-    assert_eq!(debian_scan(&o).await.verdict, Verdict::Pass);
+    let r = debian_scan(&o).await;
+    assert_eq!(r.verdict, Verdict::Pass);
+    let cve8 = r.findings.iter().find(|f| f.advisory == "CVE-2026-8");
+    assert_eq!(
+        cve8.map(|f| f.ignored),
+        Some(false),
+        "CVE-2026-8 stays in force"
+    );
     // Naming the advisory ignores every CVE it fixes.
     o.ignore = ignore("DSA-1-1");
-    assert_eq!(debian_scan(&o).await.verdict, Verdict::Pass);
+    let r = debian_scan(&o).await;
+    assert_eq!(r.verdict, Verdict::Pass);
+    assert!(r.findings.len() == 2 && r.findings.iter().all(|f| f.ignored));
 }
 
 /// Debian 12 style: OSV also returns the DEBIAN-CVE record as a hit,
@@ -589,6 +598,8 @@ async fn an_unreadable_debian_cve_record_is_unverified_and_never_cached() {
     let r = scan_debian_on(&clients(&osv), &o, "2026-11-30").await;
     assert_eq!(r.verdict, Verdict::Unverified);
     assert_eq!(r.unverified, vec![DEB.to_string()]);
+    let cve7 = r.findings.iter().find(|f| f.advisory == "CVE-2026-7");
+    assert_eq!(cve7.map(|f| f.severity), Some(Severity::Unknown));
 
     let off = osv_down().await;
     let r = scan_debian_on(&down(&off), &o, "2026-12-01").await;

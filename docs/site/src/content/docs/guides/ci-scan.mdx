@@ -165,15 +165,16 @@ it whether it passed or failed.
 The cache is keyed by workflow name, job id, runner OS and scan target, so
 some runs share one: matrix legs of one job on one OS that scan the same
 target (only the first to finish saves it), two workflows with the same
-`name`, and two callers of one reusable workflow under the same caller name. Each scan still asks OSV which
+`name`, and two callers of one reusable workflow under the same caller name. While OSV is up, each scan still asks it which
 advisories affect each package, so a new advisory is never missed, but an
 advisory record that is still the version OSV reports is not downloaded
 again. A Debian CVE record, whose version OSV does not report, is downloaded
 again after a day.
 
-When OSV is down, the scan uses the cache only if it holds, from the last 7
-days, an answer for every package and every advisory record those answers
-need; it makes no request to OSV. The report then says so and gives the date
+When OSV is down, the scan uses the cache only if it holds an answer from the
+last 7 days for every package, and every advisory record those answers need;
+it makes no request to OSV, so it can miss an advisory published since those
+answers. The report then says so and gives the date
 of the oldest package answer used. An advisory record it used is the version
 that answer named, however long ago it was fetched; a Debian CVE record, whose
 version OSV does not report, was fetched within the 7 days. Otherwise the scan falls back to the GitHub

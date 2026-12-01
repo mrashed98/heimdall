@@ -158,6 +158,8 @@ ACTION_MUTATIONS = [
     ("save under ! always()", lambda d: cache_step(d, "save").update({"if": "! always()"}), "needs `if: always()`"),
     ("written restore key not ending at a separator",
      lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-${{ github.job }}"), "does not end at a separator"),
+    ("restore without restore-keys", lambda d: cache_step(d, "restore")["with"].pop("restore-keys"), "no restore-keys"),
+    ("restore without a save", lambda d: d["runs"]["steps"].remove(cache_step(d, "save")), "no later actions/cache/save"),
     ("restore-keys as a list", lambda d: cache_step(d, "restore")["with"].update({"restore-keys": ["a-"]}), "must be a string"),
 ]
 
@@ -172,9 +174,9 @@ SAVE = "actions/cache/save@v5"
 # keys whose `${{ }}` spacing differs.
 GOOD_ACTIONS = [
     ("save under the restore step's cache-primary-key", good_action(
-        {"id": "r", "uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN,
+        {"id": "Restore", "uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN,
                                                "restore-keys": "c-${{ github.job }}-"}},
-        {"if": "always()", "uses": SAVE, "with": {"path": "p", "key": "${{ steps.r.outputs.cache-primary-key }}"}})),
+        {"if": "always()", "uses": SAVE, "with": {"path": "p", "key": "${{ steps.Restore.outputs.cache-primary-key }}"}})),
     ("restore key spaced and cased differently", good_action(
         {"uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN, "restore-keys": "c-${{github.JOB}}-"}},
         {"if": "${{ always() }}", "uses": SAVE, "with": {"path": "p", "key": "c-${{github.job}}-" + RUN}})),
@@ -253,11 +255,11 @@ def cache_key(**changed):
 
 
 here = cache_key()
-for var, other in [("RUNNER_OS", "macOS"), ("GITHUB_WORKFLOW", "release"), ("GITHUB_JOB", "scan-web"),
+for var, other in [] if not here else [("RUNNER_OS", "macOS"), ("GITHUB_WORKFLOW", "release"), ("GITHUB_JOB", "scan-web"),
                    ("IMAGE_REF", "app:1"), ("SCAN_REF", "web"), ("SBOM", "sbom.json")]:
     if cache_key(**{var: other}).get("restore") == here.get("restore"):
         failures.append(f"action.yml cache key: a different {var} restores the same cache")
-for var, other in [("GITHUB_RUN_ID", "8"), ("GITHUB_RUN_ATTEMPT", "2")]:
+for var, other in [] if not here else [("GITHUB_RUN_ID", "8"), ("GITHUB_RUN_ATTEMPT", "2")]:
     there = cache_key(**{var: other})
     if there.get("key") == here.get("key") or there.get("restore") != here.get("restore"):
         failures.append(f"action.yml cache key: a new {var} must give a new key and restore the same cache: {here}, {there}")

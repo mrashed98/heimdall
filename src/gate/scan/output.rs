@@ -386,7 +386,7 @@ mod tests {
         let s = summary(&r);
         assert!(
             s.contains(
-                "checked against OSV's answers cached on 2026-11-30 08:15 UTC (OSV was down)"
+                "checked against OSV's answers cached on 2026-11-30 08:15 UTC, as OSV was down"
             ),
             "{s}"
         );

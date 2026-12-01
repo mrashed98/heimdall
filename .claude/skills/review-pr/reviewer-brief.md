@@ -63,9 +63,9 @@ what the source reports now (version and id), or can a newer-looking or
 misfiled entry stand in forever? When the source is down, does the cache
 answer only if it holds everything the result needs, or does a missing
 piece turn into a pass? Does "offline" really make no request (a zero time
-limit that still starts the requests)? Is it saved when the job fails, keyed
-so two jobs or targets never share it, and does cleanup delete only its own
-files, by last use rather than last write?
+limit that still starts the requests)? Does a failed job still save it? Is
+it keyed so two jobs or targets never share it? Does cleanup delete only its
+own files, by last use rather than last write?
 
 ## Adding to this list
 

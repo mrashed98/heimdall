@@ -64,7 +64,7 @@ impl ScanSource {
         match self {
             ScanSource::Osv => "OSV".to_string(),
             ScanSource::Cache { cached_at } => format!(
-                "OSV's answers cached on {} (OSV was down)",
+                "OSV's answers cached on {}, as OSV was down",
                 cached_at.format("%Y-%m-%d %H:%M UTC")
             ),
             ScanSource::Ghsa => "the GitHub Advisory Database".to_string(),
@@ -241,11 +241,11 @@ pub async fn scan(
                 _ => "timed out".to_string(),
             };
             match offline(cache, &checked, &pkgs, now).await {
-                Some((hits, cached_at)) => {
+                Some((hits, unverified, cached_at)) => {
                     eprintln!(
                         "heimdall scan: osv {why}; using its answers cached since {cached_at}"
                     );
-                    (ScanSource::Cache { cached_at }, hits, Vec::new())
+                    (ScanSource::Cache { cached_at }, hits, unverified)
                 }
                 None => {
                     eprintln!("heimdall scan: osv {why}; falling back to the github advisory db");
@@ -365,16 +365,16 @@ async fn offline(
     checked: &[Checked],
     pkgs: &[OsvPackage],
     now: DateTime<Utc>,
-) -> Option<(Vec<Hit>, DateTime<Utc>)> {
+) -> Option<(Vec<Hit>, Vec<String>, DateTime<Utc>)> {
     let c = cache?;
     let (all, oldest) = {
         let (c, pkgs) = (c.clone(), pkgs.to_vec());
         blocking(move || c.packages(&pkgs, now, OFFLINE_AGE)).await?
     };
-    let (hits, _, records) = hits_from(&Records::Offline(c), checked, &all, now).await;
+    let (hits, unverified, records) = hits_from(&Records::Offline(c), checked, &all, now).await;
     all.iter()
         .all(|vulns| complete(vulns, &records))
-        .then_some((hits, oldest))
+        .then_some((hits, unverified, oldest))
 }
 
 /// The unverified purls that could still fail the build: a purl whose

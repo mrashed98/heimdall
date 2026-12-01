@@ -12,7 +12,8 @@ In a composite action:
   scan, the run that most needs the cache next time, never saves it. Use
   `actions/cache/restore`, then `actions/cache/save` with `if: always()`.
 - a save step has `if:` with `always()`, and an earlier restore step with
-  the same `key` and `path`.
+  the same `key` and `path`; each restore has a later save like it, and a
+  restore key.
 - at most one restore key.
 - a key written out names `run_id` and `run_attempt` (else a later run or a
   re-run cannot save), and its restore key is that key without them, ending
@@ -71,7 +72,7 @@ def norm(value):
 def made_by(value, steps):
     """(step, output) when `value` is exactly one step's output."""
     m = STEP_OUTPUT.match(norm(value))
-    step = next((s for s in steps if m and s.get("id") == m.group(1)), None)
+    step = next((s for s in steps if m and str(s.get("id", "")).lower() == m.group(1)), None)
     return (step, m.group(2)) if step else None
 
 
@@ -149,6 +150,12 @@ def problems(path, rel):
             out.append(f"{rel}: {name}: restore-keys must be a string, one key per line")
             continue
         keys = [k.strip() for k in restore_keys.splitlines() if k.strip()]
+        if kind == "actions/cache/restore":
+            if not keys:
+                out.append(f"{rel}: {name}: no restore-keys, so a per-run key never restores an earlier run")
+            if not any(uses(s) == "actions/cache/save" and key_of(s, steps) == key
+                       and norm((s.get("with") or {}).get("path")) == norm(with_.get("path")) for s in steps[i + 1:]):
+                out.append(f"{rel}: {name}: no later actions/cache/save step has this restore's `key` and `path`")
         if len(keys) > 1:
             out.append(f"{rel}: {name}: {len(keys)} restore-keys; use one, the key without its run part, "
                        "so another job's or target's cache never answers")
