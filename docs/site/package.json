@@ -8,6 +8,7 @@
   },
   "scripts": {
     "sync-adrs": "node scripts/sync-adrs.mjs",
+    "diagrams": "node scripts/diagrams.mjs",
     "predev": "node scripts/sync-adrs.mjs",
     "dev": "astro dev",
     "prebuild": "node scripts/sync-adrs.mjs",

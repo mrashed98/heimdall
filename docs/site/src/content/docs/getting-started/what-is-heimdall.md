@@ -24,9 +24,28 @@ about it. It does four things:
    finds vulnerabilities, using the same data, or a license your policy
    rejects. `heimdall scan` does the same with no server, in place of Trivy.
 
-Alerts go to Microsoft Teams, grouped per advisory or release so one CVE is one
-card, and sent once. Heimdall is **not exposed to the internet**: the CI gate
+Alerts go to the [channels](/heimdall/guides/alert-channels/) you configure
+(Teams, Slack, Discord, Mattermost, Telegram, PagerDuty, Alertmanager, Jira,
+webhooks or email), grouped per advisory or release so one CVE is one card, and
+sent once. Heimdall is **not exposed to the internet**: the CI gate
 runs on self-hosted runners that reach the in-cluster Service.
+
+![Animated diagram of Heimdall's architecture: your cluster, CI and the image SBOM CronJob feed an inventory; watchers fetch advisories and releases; the matcher turns matches into findings; Gjallarhorn sends alerts to your channels. Postgres holds all state.](/heimdall/diagrams/architecture.gif)
+
+[Architecture](/heimdall/concepts/architecture/) walks through the diagram step by step.
+
+## Find your way
+
+| I want to | Read |
+|---|---|
+| Try it on my laptop in a few minutes | [Quick start](/heimdall/getting-started/quick-start/) |
+| Install it in a cluster | [Install on Kubernetes](/heimdall/getting-started/kubernetes/) |
+| Run it on a VM or with Docker Compose | [Without Kubernetes](/heimdall/getting-started/without-kubernetes/) |
+| Stop vulnerable builds in CI | [CI gate](/heimdall/guides/ci-gate/) or [scan without a server](/heimdall/guides/ci-scan/) |
+| Get alerts in Slack, Teams or elsewhere | [Alert channels](/heimdall/guides/alert-channels/) |
+| Accept a risk for a while | [Managing oaths](/heimdall/guides/oaths/) |
+| Learn the names (Realm, Oath, Sight…) | [Glossary](/heimdall/concepts/glossary/) |
+| Script it, or let an AI agent use it | [For AI agents](/heimdall/getting-started/for-ai-agents/) |
 
 ## Heimdall and Dependency-Track
 
