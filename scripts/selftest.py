@@ -148,9 +148,9 @@ ACTION_MUTATIONS = [
      "keeps part of the key's run part"),
     ("constant key", lambda d: literal_keys(d, "heimdall-osv"), "does not name both run_id and run_attempt"),
     ("key without the attempt", lambda d: literal_keys(d, "osv-${{ github.run_id }}"), "does not name both run_id and run_attempt"),
-    ("key step naming the attempt only in a comment", lambda d: find(d["runs"]["steps"], lambda s: s.get("id") == "osv-cache")
-     .update({"run": find(d["runs"]["steps"], lambda s: s.get("id") == "osv-cache")["run"]
-              .replace("-$GITHUB_RUN_ATTEMPT", "") + "# not GITHUB_RUN_ATTEMPT\n"}), "does not name both run_id and run_attempt"),
+    ("save under ! always()", lambda d: cache_step(d, "save").update({"if": "! always()"}), "needs `if: always()`"),
+    ("written restore key not ending at a separator",
+     lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-${{ github.job }}"), "does not end at a separator"),
     ("restore-keys as a list", lambda d: cache_step(d, "restore")["with"].update({"restore-keys": ["a-"]}), "must be a string"),
 ]
 
@@ -168,9 +168,14 @@ GOOD_ACTIONS = [
         {"id": "r", "uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN,
                                                "restore-keys": "c-${{ github.job }}-"}},
         {"if": "always()", "uses": SAVE, "with": {"path": "p", "key": "${{ steps.r.outputs.cache-primary-key }}"}})),
-    ("restore key spaced differently", good_action(
-        {"uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN, "restore-keys": "c-${{github.job}}-"}},
+    ("restore key spaced and cased differently", good_action(
+        {"uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN, "restore-keys": "c-${{github.JOB}}-"}},
         {"if": "${{ always() }}", "uses": SAVE, "with": {"path": "p", "key": "c-${{github.job}}-" + RUN}})),
+    ("key made by a step from its env", good_action(
+        {"id": "k", "shell": "bash", "env": {"RUN": RUN},
+         "run": 'echo "prefix=c-$GITHUB_JOB-" >> "$GITHUB_OUTPUT"\necho "key=c-$GITHUB_JOB-$RUN" >> "$GITHUB_OUTPUT"\n'},
+        {"uses": RESTORE, "with": {"path": "p", "key": "${{ steps.k.outputs.key }}", "restore-keys": "${{ steps.k.outputs.prefix }}"}},
+        {"if": "always()", "uses": SAVE, "with": {"path": "p", "key": "${{ steps.k.outputs.key }}"}})),
 ]
 
 base = run([sys.executable, "scripts/check_actions.py"])
@@ -185,7 +190,8 @@ for name, mutate, says in ACTION_MUTATIONS:
         broken.write_text(yaml.safe_dump(doc))
         r = run([sys.executable, "scripts/check_actions.py", str(broken)])
         if r.returncode == 0 or says not in r.stdout:
-            failures.append(f"check_actions.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
+            failures.append(f"check_actions.py on a {name}: exit {r.returncode}, output {r.stdout.strip()!r}; "
+                            f"want a failure saying {says!r}")
 for name, doc in GOOD_ACTIONS:
     with tempfile.TemporaryDirectory() as tmp:
         good = pathlib.Path(tmp) / "action.yml"

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Fail on the cache mistakes reviews found in the repo's composite actions.
 
-  scripts/check_actions.py [ACTION.yml ...]   (default: every action.yml in the tree)
+  scripts/check_actions.py [ACTION.yml ...]
+
+Default: every action.yml git lists (tracked, or new and not ignored); in a
+tree that is not a repository (the pre-commit hook's index copy), every one
+on disk.
 
 In a composite action:
 - no `actions/cache`: it saves only when the job succeeds, so a failing
@@ -9,12 +13,14 @@ In a composite action:
   `actions/cache/restore`, then `actions/cache/save` with `if: always()`.
 - a save step has `if:` with `always()`, and an earlier restore step with
   the same `key` and `path`.
-- the key changes every run and every attempt (it names `run_id` and
-  `run_attempt`), or a later run or a re-run cannot save.
-- at most one restore key, and it is the key without its run part. A key
-  written out is checked as text. A key a step makes (`steps.<id>.outputs`)
-  is checked only so far: the restore key must be another output of the
-  same step; selftest.py checks the scan action's values by running it.
+- at most one restore key.
+- a key written out names `run_id` and `run_attempt` (else a later run or a
+  re-run cannot save), and its restore key is that key without them, ending
+  at a separator (so job `build` never restores job `build-arm`'s cache).
+- a key a step makes (`steps.<id>.outputs`) is shell, which this does not
+  read: its restore key must be another output of the same step, and the
+  values are checked by running the step (selftest.py does for the scan
+  action).
 """
 
 import pathlib
@@ -31,7 +37,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 STEP_OUTPUT = re.compile(r"^\$\{\{steps\.([\w-]+)\.outputs\.([\w-]+)\}\}$")
 RUN_PART = re.compile(r"\$\{\{github\.run_(id|attempt)\}\}|[-_.]")
-ALWAYS = re.compile(r"(?<![!\w])always\(\)")
+ALWAYS = re.compile(r"(?<![\w])always\(\)")
+NEGATED = re.compile(r"!\s*\(*\s*always\(\)")
 
 
 def action_files():
@@ -55,8 +62,9 @@ def uses(step):
 
 
 def norm(value):
-    """`value` with the spacing inside `${{ }}` removed."""
-    return EXPR.sub(lambda m: "${{" + re.sub(r"\s+", "", m.group(1)) + "}}", str(value or "").strip())
+    """`value` with the spacing inside `${{ }}` trimmed and the expression
+    lowercased (GitHub reads expressions without regard to case)."""
+    return EXPR.sub(lambda m: "${{" + m.group(1).lower() + "}}", str(value or "").strip())
 
 
 def made_by(value, steps):
@@ -76,11 +84,8 @@ def key_of(step, steps):
     return key
 
 
-def per_run(key, steps):
-    made = made_by(key, steps)
-    if made:
-        run = "\n".join(line for line in str(made[0].get("run", "")).splitlines() if not line.strip().startswith("#"))
-        return "GITHUB_RUN_ID" in run and "GITHUB_RUN_ATTEMPT" in run
+def per_run(key):
+    """A written-out key names the run and the attempt."""
     return "${{github.run_id}}" in key and "${{github.run_attempt}}" in key
 
 
@@ -95,6 +100,8 @@ def restore_key_problem(key, restore_key, steps):
         return None
     if not key.startswith(restore_key) or key == restore_key:
         return "is not the start of the key"
+    if not restore_key.endswith(("-", "_", ".", "/")):
+        return "does not end at a separator, so it also matches longer keys"
     rest = key[len(restore_key):]
     if RUN_PART.sub("", rest):
         return f"leaves out {rest!r}, more than the key's run part"
@@ -124,13 +131,14 @@ def problems(path, rel):
             out.append(f"{rel}: {name}: actions/cache saves only when the job succeeds; "
                        "use actions/cache/restore, then actions/cache/save with `if: always()`")
         if kind == "actions/cache/save":
-            if not ALWAYS.search(str(step.get("if", ""))):
+            cond = str(step.get("if", ""))
+            if not ALWAYS.search(cond) or NEGATED.search(cond):
                 out.append(f"{rel}: {name}: actions/cache/save needs `if: always()` (with any other condition), "
                            "or a failed step before it skips the save")
             if not any(uses(r) == "actions/cache/restore" and key_of(r, steps) == key
                        and norm((r.get("with") or {}).get("path")) == norm(with_.get("path")) for r in steps[:i]):
                 out.append(f"{rel}: {name}: no earlier actions/cache/restore step has this save's `key` and `path`")
-        if not per_run(key, steps):
+        if made_by(key, steps) is None and not per_run(key):
             out.append(f"{rel}: {name}: the key does not name both run_id and run_attempt, "
                        "so a later run or a re-run cannot save")
         if kind == "actions/cache/save":
