@@ -9,6 +9,7 @@ each broken copy of the CI workflows. Run as `scripts/check.sh scripts`.
 import copy
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -115,25 +116,66 @@ def both_keys(doc, key):
         cache_step(doc, kind)["with"]["key"] = key
 
 
+def literal_keys(doc, key, restore_key=None):
+    both_keys(doc, key)
+    w = cache_step(doc, "restore")["with"]
+    w.pop("restore-keys")
+    if restore_key is not None:
+        w["restore-keys"] = restore_key
+
+
+RUN = "${{ github.run_id }}-${{ github.run_attempt }}"
 ACTION_MUTATIONS = [
     ("#76's first cache step", first_cache_action, "saves only when the job succeeds"),
     ("#76's first cache step", first_cache_action, "2 restore-keys"),
     ("save without always()", lambda d: cache_step(d, "save").update({"if": "inputs.cache == 'true'"}), "needs `if: always()`"),
+    ("save under !always()", lambda d: cache_step(d, "save").update({"if": "!always()"}), "needs `if: always()`"),
     ("save under another key", lambda d: cache_step(d, "save")["with"].update({"key": "other"}), "has this save's `key` and `path`"),
     ("save of another path", lambda d: cache_step(d, "save")["with"].update({"path": "/elsewhere"}), "has this save's `key` and `path`"),
     ("restore after the save", move_restore_last, "no earlier actions/cache/restore"),
     ("catch-all restore key", lambda d: cache_step(d, "restore")["with"].update({"restore-keys": "heimdall-osv-"}),
      "comes from another step than the key"),
+    ("restore key that is the key", lambda d: cache_step(d, "restore")["with"].update(
+        {"restore-keys": "${{ steps.osv-cache.outputs.key }}"}), "is the key itself"),
     ("written restore key broader than the key",
-     lambda d: (both_keys(d, "osv-${{ github.job }}-${{ github.run_id }}"),
-                cache_step(d, "restore")["with"].update({"restore-keys": "osv-"})), "more than the key's run part"),
-    ("constant key", lambda d: (both_keys(d, "heimdall-osv"), cache_step(d, "restore")["with"].pop("restore-keys")),
-     "does not change per run"),
+     lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-"), "more than the key's run part"),
+    ("written restore key equal to the key",
+     lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-${{ github.job }}-" + RUN), "is not the start of the key"),
+    ("written restore key not a start of the key",
+     lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "other-"), "is not the start of the key"),
+    ("written restore key keeping the run id",
+     lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-${{ github.job }}-${{ github.run_id }}-"),
+     "keeps part of the key's run part"),
+    ("constant key", lambda d: literal_keys(d, "heimdall-osv"), "does not name both run_id and run_attempt"),
+    ("key without the attempt", lambda d: literal_keys(d, "osv-${{ github.run_id }}"), "does not name both run_id and run_attempt"),
+    ("key step naming the attempt only in a comment", lambda d: find(d["runs"]["steps"], lambda s: s.get("id") == "osv-cache")
+     .update({"run": find(d["runs"]["steps"], lambda s: s.get("id") == "osv-cache")["run"]
+              .replace("-$GITHUB_RUN_ATTEMPT", "") + "# not GITHUB_RUN_ATTEMPT\n"}), "does not name both run_id and run_attempt"),
+    ("restore-keys as a list", lambda d: cache_step(d, "restore")["with"].update({"restore-keys": ["a-"]}), "must be a string"),
+]
+
+
+def good_action(*steps):
+    return {"runs": {"using": "composite", "steps": list(steps)}}
+
+
+RESTORE = "actions/cache/restore@v5"
+SAVE = "actions/cache/save@v5"
+# Shapes the lint must pass: actions/cache's own documented pattern, and
+# keys whose `${{ }}` spacing differs.
+GOOD_ACTIONS = [
+    ("save under the restore step's cache-primary-key", good_action(
+        {"id": "r", "uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN,
+                                               "restore-keys": "c-${{ github.job }}-"}},
+        {"if": "always()", "uses": SAVE, "with": {"path": "p", "key": "${{ steps.r.outputs.cache-primary-key }}"}})),
+    ("restore key spaced differently", good_action(
+        {"uses": RESTORE, "with": {"path": "p", "key": "c-${{ github.job }}-" + RUN, "restore-keys": "c-${{github.job}}-"}},
+        {"if": "${{ always() }}", "uses": SAVE, "with": {"path": "p", "key": "c-${{github.job}}-" + RUN}})),
 ]
 
 base = run([sys.executable, "scripts/check_actions.py"])
 if base.returncode != 0:
-    failures.append(f"check_actions.py fails on the real actions: {base.stdout.strip()}")
+    failures.append(f"check_actions.py fails on the real actions: {(base.stdout + base.stderr).strip()}")
 action = yaml.safe_load((ROOT / "action.yml").read_text())
 for name, mutate, says in ACTION_MUTATIONS:
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,33 +186,70 @@ for name, mutate, says in ACTION_MUTATIONS:
         r = run([sys.executable, "scripts/check_actions.py", str(broken)])
         if r.returncode == 0 or says not in r.stdout:
             failures.append(f"check_actions.py passes a {name} (exit {r.returncode}); want a failure saying {says!r}")
+for name, doc in GOOD_ACTIONS:
+    with tempfile.TemporaryDirectory() as tmp:
+        good = pathlib.Path(tmp) / "action.yml"
+        good.write_text(yaml.safe_dump(doc))
+        r = run([sys.executable, "scripts/check_actions.py", str(good)])
+        if r.returncode != 0:
+            failures.append(f"check_actions.py rejects a {name}: {r.stdout.strip()}")
 
-# The action's cache key: one per job and scan target, a new one each run,
-# restored by the same key without its run part.
+# In the pre-commit hook's `git checkout-index` copy (no repository) it reads
+# the action files on disk, and still fails on a broken one.
+with tempfile.TemporaryDirectory() as tmp:
+    tree = pathlib.Path(tmp)
+    (tree / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/check_actions.py", tree / "scripts/check_actions.py")
+    shutil.copy2(ROOT / "action.yml", tree / "action.yml")
+    r = run([sys.executable, str(tree / "scripts/check_actions.py")])
+    if r.returncode != 0:
+        failures.append(f"check_actions.py fails outside a repository: {(r.stdout + r.stderr).strip()}")
+    doc = copy.deepcopy(action)
+    first_cache_action(doc)
+    (tree / "sub").mkdir()
+    (tree / "sub/action.yml").write_text(yaml.safe_dump(doc))
+    r = run([sys.executable, str(tree / "scripts/check_actions.py")])
+    if r.returncode == 0 or "sub/action.yml" not in r.stdout:
+        failures.append(f"check_actions.py outside a repository passes a broken sub/action.yml (exit {r.returncode})")
+
+# The scan action's cache key, by running the step that makes it: each
+# workflow, job, runner OS and scan target has its own prefix; each run and
+# attempt its own key; and the restore key is the key without its run part.
 naming = find(action["runs"]["steps"], lambda s: s.get("id") == "osv-cache")
+restore_with = cache_step(action, "restore")["with"]
+output_of = lambda value: re.match(r"\$\{\{\s*steps\.osv-cache\.outputs\.([\w-]+)\s*\}\}$", str(value).strip())
+KEY_ENV = {"RUNNER_OS": "Linux", "GITHUB_WORKFLOW": "ci", "GITHUB_JOB": "scan", "GITHUB_RUN_ID": "7",
+           "GITHUB_RUN_ATTEMPT": "1", "IMAGE_REF": "", "SCAN_REF": ".", "SBOM": ""}
 
 
-def cache_key(**target):
+def cache_key(**changed):
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp) / "out"
-        env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "RUNNER_OS": "Linux", "GITHUB_JOB": "scan",
-               "GITHUB_RUN_ID": target.pop("run", "7"), "GITHUB_RUN_ATTEMPT": "1",
-               "IMAGE_REF": "", "SCAN_REF": ".", "SBOM": "", **target}
+        env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), **KEY_ENV, **changed}
         r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", naming["run"]],
                            env=env, capture_output=True, text=True)
         if r.returncode != 0:
             failures.append(f"action.yml {naming['name']}: exit {r.returncode}: {r.stderr.strip()}")
             return {}
-        return dict(line.split("=", 1) for line in out.read_text().splitlines())
+        outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+        key, restore = output_of(restore_with["key"]), output_of(restore_with["restore-keys"])
+        if not (key and restore):
+            failures.append(f"action.yml restore step: key and restore-keys are not {naming['id']} outputs")
+            return {}
+        return {"key": outputs.get(key.group(1)), "restore": outputs.get(restore.group(1))}
 
 
-here, there, image = cache_key(), cache_key(SCAN_REF="web"), cache_key(IMAGE_REF="app:1")
-if len({here.get("prefix"), there.get("prefix"), image.get("prefix")}) != 3:
-    failures.append(f"action.yml cache key: two scan targets share a prefix: {here}, {there}, {image}")
-if here != cache_key() or here.get("key") == cache_key(run="8").get("key"):
-    failures.append("action.yml cache key: not the same for the same target and run, or not new for a new run")
-if not here.get("key", "").startswith(here.get("prefix") or "\0"):
-    failures.append(f"action.yml cache key: the restore prefix is not the start of the key: {here}")
+here = cache_key()
+for var, other in [("RUNNER_OS", "macOS"), ("GITHUB_WORKFLOW", "release"), ("GITHUB_JOB", "scan-web"),
+                   ("IMAGE_REF", "app:1"), ("SCAN_REF", "web"), ("SBOM", "sbom.json")]:
+    if cache_key(**{var: other}).get("restore") == here.get("restore"):
+        failures.append(f"action.yml cache key: a different {var} restores the same cache")
+for var, other in [("GITHUB_RUN_ID", "8"), ("GITHUB_RUN_ATTEMPT", "2")]:
+    there = cache_key(**{var: other})
+    if there.get("key") == here.get("key") or there.get("restore") != here.get("restore"):
+        failures.append(f"action.yml cache key: a new {var} must give a new key and restore the same cache: {here}, {there}")
+if here and here.get("key") != f"{here.get('restore')}7-1":
+    failures.append(f"action.yml cache key: the restore key is not the key without its run part: {here}")
 
 
 # review-status.sh posts the `review-pr` status on the exact commit reviewed.

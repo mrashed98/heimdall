@@ -89,8 +89,8 @@ runs:
       run: |
         set -euo pipefail
         if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
-        target="$(printf '%s\0%s\0%s' "$IMAGE_REF" "$SCAN_REF" "$SBOM" | "${sum[@]}" | cut -c1-16)"
-        prefix="heimdall-osv-$RUNNER_OS-$GITHUB_JOB-$target-"
+        scope="$(printf '%s\0%s\0%s\0%s' "$GITHUB_WORKFLOW" "$IMAGE_REF" "$SCAN_REF" "$SBOM" | "${sum[@]}" | cut -c1-16)"
+        prefix="heimdall-osv-$RUNNER_OS-$GITHUB_JOB-$scope-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "key=$prefix$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 

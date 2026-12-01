@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail on the cache mistakes reviews found in the repo's composite actions.
 
-  scripts/check_actions.py [ACTION.yml ...]   (default: every action.yml git lists)
+  scripts/check_actions.py [ACTION.yml ...]   (default: every action.yml in the tree)
 
 In a composite action:
 - no `actions/cache`: it saves only when the job succeeds, so a failing
@@ -9,11 +9,12 @@ In a composite action:
   `actions/cache/restore`, then `actions/cache/save` with `if: always()`.
 - a save step has `if:` with `always()`, and an earlier restore step with
   the same `key` and `path`.
-- the key changes every run (it names `run_id`), or a second run cannot
-  save at all.
-- at most one restore key, and it is the key without its per-run end: the
-  start of the key as written, or the `steps.<id>.outputs` of the step that
-  makes the key. A broader one lets another job's or target's cache answer.
+- the key changes every run and every attempt (it names `run_id` and
+  `run_attempt`), or a later run or a re-run cannot save.
+- at most one restore key, and it is the key without its run part. A key
+  written out is checked as text. A key a step makes (`steps.<id>.outputs`)
+  is checked only so far: the restore key must be another output of the
+  same step; selftest.py checks the scan action's values by running it.
 """
 
 import pathlib
@@ -27,11 +28,17 @@ except ImportError:
     sys.exit("check_actions.py: PyYAML is missing (pip install pyyaml / apt-get install python3-yaml)")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-STEP_OUTPUT = re.compile(r"^\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}$")
-RUN_PART = re.compile(r"\$\{\{\s*github\.run_(id|attempt|number)\s*\}\}|[-_.]")
+EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+STEP_OUTPUT = re.compile(r"^\$\{\{steps\.([\w-]+)\.outputs\.([\w-]+)\}\}$")
+RUN_PART = re.compile(r"\$\{\{github\.run_(id|attempt)\}\}|[-_.]")
+ALWAYS = re.compile(r"(?<![!\w])always\(\)")
 
 
 def action_files():
+    if not (ROOT / ".git").exists():
+        # The pre-commit hook's `git checkout-index` copy: no repository,
+        # and the files on disk are exactly the staged ones.
+        return sorted(p for p in ROOT.rglob("action.y*ml") if "node_modules" not in p.relative_to(ROOT).parts)
     try:
         out = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard", "--", "action.yml", "action.yaml",
                               "*/action.yml", "*/action.yaml"], cwd=ROOT, capture_output=True, text=True)
@@ -47,30 +54,52 @@ def uses(step):
     return str(step.get("uses", "")).split("@")[0]
 
 
+def norm(value):
+    """`value` with the spacing inside `${{ }}` removed."""
+    return EXPR.sub(lambda m: "${{" + re.sub(r"\s+", "", m.group(1)) + "}}", str(value or "").strip())
+
+
 def made_by(value, steps):
-    """The step whose output `value` is, if it is exactly one step output."""
-    m = STEP_OUTPUT.match(str(value).strip())
-    return next((s for s in steps if m and s.get("id") == m.group(1)), None)
+    """(step, output) when `value` is exactly one step's output."""
+    m = STEP_OUTPUT.match(norm(value))
+    step = next((s for s in steps if m and s.get("id") == m.group(1)), None)
+    return (step, m.group(2)) if step else None
+
+
+def key_of(step, steps):
+    """The step's `key`, with a restore step's `cache-primary-key` output
+    followed back to that step's own key."""
+    key = norm((step.get("with") or {}).get("key"))
+    made = made_by(key, steps)
+    if made and uses(made[0]) == "actions/cache/restore" and made[1] == "cache-primary-key":
+        return norm(made[0]["with"].get("key"))
+    return key
 
 
 def per_run(key, steps):
-    maker = made_by(key, steps)
-    text = str(maker.get("run", "")) if maker else str(key)
-    return "run_id" in text or "GITHUB_RUN_ID" in text
+    made = made_by(key, steps)
+    if made:
+        run = "\n".join(line for line in str(made[0].get("run", "")).splitlines() if not line.strip().startswith("#"))
+        return "GITHUB_RUN_ID" in run and "GITHUB_RUN_ATTEMPT" in run
+    return "${{github.run_id}}" in key and "${{github.run_attempt}}" in key
 
 
 def restore_key_problem(key, restore_key, steps):
-    if made_by(key, steps) is not None:
-        if made_by(restore_key, steps) is not made_by(key, steps):
+    made = made_by(key, steps)
+    if made:
+        other = made_by(restore_key, steps)
+        if other is None or other[0] is not made[0]:
             return "comes from another step than the key"
+        if other[1] == made[1]:
+            return "is the key itself, so nothing older is ever restored"
         return None
-    if not str(key).startswith(restore_key) or str(key) == restore_key:
+    if not key.startswith(restore_key) or key == restore_key:
         return "is not the start of the key"
-    rest = str(key)[len(restore_key):]
+    rest = key[len(restore_key):]
     if RUN_PART.sub("", rest):
         return f"leaves out {rest!r}, more than the key's run part"
-    if not per_run(rest, steps):
-        return "leaves in the key's per-run end"
+    if any(part in restore_key for part in ("${{github.run_id}}", "${{github.run_attempt}}")):
+        return "keeps part of the key's run part"
     return None
 
 
@@ -88,28 +117,36 @@ def problems(path, rel):
         name = step.get("name") or f"step {i + 1}"
         with_ = step.get("with") or {}
         kind = uses(step)
+        if kind not in ("actions/cache", "actions/cache/restore", "actions/cache/save"):
+            continue
+        key = key_of(step, steps)
         if kind == "actions/cache":
             out.append(f"{rel}: {name}: actions/cache saves only when the job succeeds; "
                        "use actions/cache/restore, then actions/cache/save with `if: always()`")
         if kind == "actions/cache/save":
-            if "always()" not in str(step.get("if", "")):
+            if not ALWAYS.search(str(step.get("if", ""))):
                 out.append(f"{rel}: {name}: actions/cache/save needs `if: always()` (with any other condition), "
                            "or a failed step before it skips the save")
-            if not any(uses(r) == "actions/cache/restore" and (r.get("with") or {}).get("key") == with_.get("key")
-                       and (r.get("with") or {}).get("path") == with_.get("path") for r in steps[:i]):
+            if not any(uses(r) == "actions/cache/restore" and key_of(r, steps) == key
+                       and norm((r.get("with") or {}).get("path")) == norm(with_.get("path")) for r in steps[:i]):
                 out.append(f"{rel}: {name}: no earlier actions/cache/restore step has this save's `key` and `path`")
-        if kind in ("actions/cache", "actions/cache/restore", "actions/cache/save"):
-            if not per_run(with_.get("key", ""), steps):
-                out.append(f"{rel}: {name}: the key does not change per run (no run_id), so only the first run saves")
-        if kind in ("actions/cache", "actions/cache/restore"):
-            keys = [k.strip() for k in str(with_.get("restore-keys", "")).splitlines() if k.strip()]
-            if len(keys) > 1:
-                out.append(f"{rel}: {name}: {len(keys)} restore-keys; use one, the key without its per-run end, "
-                           "so another job's or target's cache never answers")
-            for k in keys[:1]:
-                why = restore_key_problem(with_.get("key", ""), k, steps)
-                if why:
-                    out.append(f"{rel}: {name}: the restore key {k!r} {why}; use the key without its per-run end")
+        if not per_run(key, steps):
+            out.append(f"{rel}: {name}: the key does not name both run_id and run_attempt, "
+                       "so a later run or a re-run cannot save")
+        if kind == "actions/cache/save":
+            continue
+        restore_keys = with_.get("restore-keys", "")
+        if not isinstance(restore_keys, str):
+            out.append(f"{rel}: {name}: restore-keys must be a string, one key per line")
+            continue
+        keys = [k.strip() for k in restore_keys.splitlines() if k.strip()]
+        if len(keys) > 1:
+            out.append(f"{rel}: {name}: {len(keys)} restore-keys; use one, the key without its run part, "
+                       "so another job's or target's cache never answers")
+        for k in keys[:1]:
+            why = restore_key_problem(key, norm(k), steps)
+            if why:
+                out.append(f"{rel}: {name}: the restore key {k!r} {why}; use the key without its run part")
     return out
 
 
