@@ -116,7 +116,7 @@ runs:
         [ "$SUMMARY" = "true" ] && args+=(--summary "$GITHUB_STEP_SUMMARY")
         code=0
         heimdall scan "${args[@]}" || code=$?
-        if [ -n "$JSON_FILE" ] && [ -f "$report" ] && ! cp "$report" "$JSON_FILE"; then
+        if [ -n "$JSON_FILE" ] && [ -f "$report" ] && ! cp -- "$report" "$JSON_FILE"; then
           echo "heimdall scan: could not write json-file $JSON_FILE" >&2
           code=3
         fi
