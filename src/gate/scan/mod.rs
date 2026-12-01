@@ -5,10 +5,12 @@
 //! What a server adds (stored NVD severities, oaths, inventory) is absent;
 //! an ignore file in `.trivyignore` form takes the place of oaths.
 //!
+//! - `cache`: OSV answers kept between CI runs.
 //! - `ignore`: the ignore file.
 //! - `output`: SARIF and the Markdown job summary.
 //! - `run`: one CLI run (syft, the check, the output files).
 
+pub mod cache;
 mod ignore;
 pub mod output;
 mod run;
@@ -17,23 +19,41 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
+pub use cache::OsvCache;
 pub use ignore::IgnoreList;
 pub use run::{run, ScanRun};
 
 use super::lookup::{checkable, fetch_records, ghsa_hits, osv_hits, Hit};
-use super::{CheckSource, GateClients, Verdict};
+use super::{GateClients, Verdict};
 use crate::ingest::sbom::ParsedSbom;
 use crate::license::{LicensePolicy, LicenseViolation};
 use crate::model::Severity;
 use crate::purl::OsvPackage;
+use crate::vuln::osv::OsvHit;
 use crate::vuln::severity;
 
 pub const SCAN_OSV_BUDGET: Duration = Duration::from_secs(120);
 pub const SCAN_TOTAL_BUDGET: Duration = Duration::from_secs(300);
+
+/// When OSV is down, cached answers this recent are used instead.
+pub const CACHE_FALLBACK_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A cached record whose current `modified` OSV did not report (a Debian
+/// CVE record read through a DSA) is used for this long.
+pub const CACHE_UNDATED_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// What answered for the packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanSource {
+    Osv,
+    /// OSV was down; its answers from the cache were used.
+    Cache,
+    Ghsa,
+}
 
 /// syft source schemes: a target that starts with one is passed as is.
 const SYFT_SCHEMES: [&str; 10] = [
@@ -125,6 +145,7 @@ pub struct ScanOptions {
     pub ignore_unfixed: bool,
     pub ignore: IgnoreList,
     pub licenses: LicensePolicy,
+    pub cache: Option<OsvCache>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -149,7 +170,10 @@ pub struct ScanReport {
     #[serde(skip)]
     pub dir: Option<PathBuf>,
     pub verdict: Verdict,
-    pub source: CheckSource,
+    pub source: ScanSource,
+    /// With `source` cache: when OSV gave the oldest answer used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<DateTime<Utc>>,
     /// Components in the SBOM (with a purl).
     pub components: usize,
     /// Components an advisory database answered for.
@@ -167,8 +191,10 @@ pub async fn scan(
     target: &ScanTarget,
     sbom: &ParsedSbom,
     opts: &ScanOptions,
-    today: NaiveDate,
+    now: DateTime<Utc>,
 ) -> anyhow::Result<ScanReport> {
+    let today = now.date_naive();
+    let cache = opts.cache.as_ref();
     let started = Instant::now();
     let purls: Vec<String> = sbom.components.iter().map(|c| c.purl.clone()).collect();
     let checked = checkable(&purls);
@@ -176,22 +202,67 @@ pub async fn scan(
 
     let batch = tokio::time::timeout(clients.osv_budget, clients.osv.query_batch(&pkgs)).await;
     let left = || clients.total_budget.saturating_sub(started.elapsed());
-    let (source, hits, unverified) = match batch {
+    let (source, cached_at, hits, unverified) = match batch {
         Ok(Ok(all)) => {
-            let (hits, unverified, records) =
-                osv_hits(&HashMap::new(), &clients.osv, &checked, &all, left()).await;
-            let hits = split_debian(clients, hits, &records, left()).await;
-            (CheckSource::Osv, hits, unverified)
+            if let Some(c) = cache {
+                for (pkg, vulns) in pkgs.iter().zip(&all) {
+                    c.put_package(pkg, vulns, now);
+                }
+            }
+            let known = cached_records(cache, &all);
+            let (hits, unverified, records) = osv_hits(
+                &HashMap::new(),
+                &known,
+                &clients.osv,
+                &checked,
+                &all,
+                left(),
+            )
+            .await;
+            store_new(cache, &records, &known, now);
+            let debian = DebianRecords {
+                cache,
+                now,
+                max_age: CACHE_UNDATED_AGE,
+            };
+            let hits = split_debian(clients, &debian, hits, &records, left()).await;
+            (ScanSource::Osv, None, hits, unverified)
         }
         failed => {
             let why = match failed {
                 Ok(Err(e)) => format!("failed ({e:#})"),
                 _ => "timed out".to_string(),
             };
-            eprintln!("heimdall scan: osv {why}; falling back to the github advisory db");
-            let (hits, unverified) =
-                ghsa_hits(None, clients.ghsa.as_ref(), &checked, left()).await?;
-            (CheckSource::Ghsa, hits, unverified)
+            match cache.and_then(|c| cached_answers(c, &pkgs, now)) {
+                Some((all, oldest)) => {
+                    eprintln!("heimdall scan: osv {why}; using its answers cached since {oldest}");
+                    // OSV is down: nothing is fetched, a record missing from
+                    // the cache leaves its package unverified.
+                    let known = cached_records(cache, &all);
+                    let (hits, unverified, records) = osv_hits(
+                        &HashMap::new(),
+                        &known,
+                        &clients.osv,
+                        &checked,
+                        &all,
+                        Duration::ZERO,
+                    )
+                    .await;
+                    let debian = DebianRecords {
+                        cache,
+                        now,
+                        max_age: cache::KEEP,
+                    };
+                    let hits = split_debian(clients, &debian, hits, &records, Duration::ZERO).await;
+                    (ScanSource::Cache, Some(oldest), hits, unverified)
+                }
+                None => {
+                    eprintln!("heimdall scan: osv {why}; falling back to the github advisory db");
+                    let (hits, unverified) =
+                        ghsa_hits(None, clients.ghsa.as_ref(), &checked, left()).await?;
+                    (ScanSource::Ghsa, None, hits, unverified)
+                }
+            }
         }
     };
 
@@ -243,12 +314,64 @@ pub async fn scan(
         },
         verdict: verdict(&findings, &licenses, &still_unverified, opts.fail_on),
         source,
+        cached_at,
         components: sbom.components.len(),
         checked: checked.len().saturating_sub(unverified.len()),
         findings,
         licenses,
         unverified,
     })
+}
+
+/// Cached answers for every package, and when the oldest was given; None
+/// unless the cache has a recent answer for each one.
+fn cached_answers(
+    cache: &OsvCache,
+    pkgs: &[OsvPackage],
+    now: DateTime<Utc>,
+) -> Option<(Vec<Vec<OsvHit>>, DateTime<Utc>)> {
+    let mut all = Vec::with_capacity(pkgs.len());
+    let mut oldest = now;
+    for pkg in pkgs {
+        let (vulns, asked_at) = cache.package(pkg, now, CACHE_FALLBACK_AGE)?;
+        oldest = oldest.min(asked_at);
+        all.push(vulns);
+    }
+    Some((all, oldest))
+}
+
+/// The cached records of the advisories in `all` that are as new as OSV
+/// reports them.
+fn cached_records(cache: Option<&OsvCache>, all: &[Vec<OsvHit>]) -> HashMap<String, Value> {
+    let Some(c) = cache else {
+        return HashMap::new();
+    };
+    all.iter()
+        .flatten()
+        .filter_map(|h| Some((h.id.clone(), c.record_as_new_as(&h.id, h.modified)?)))
+        .collect()
+}
+
+/// Cache the records in `records` that did not come from it.
+fn store_new(
+    cache: Option<&OsvCache>,
+    records: &HashMap<String, Value>,
+    known: &HashMap<String, Value>,
+    now: DateTime<Utc>,
+) {
+    if let Some(c) = cache {
+        for (id, rec) in records.iter().filter(|(id, _)| !known.contains_key(*id)) {
+            c.put_record(id, rec, now);
+        }
+    }
+}
+
+/// Where `split_debian` may find DEBIAN-CVE records before asking OSV.
+struct DebianRecords<'a> {
+    cache: Option<&'a OsvCache>,
+    now: DateTime<Utc>,
+    /// How old a cached one may be.
+    max_age: Duration,
 }
 
 /// OSV's Debian advisories (DSA-, DLA-) carry no severity, and one of them
@@ -262,6 +385,7 @@ pub async fn scan(
 /// cannot be read in time is unknown.
 async fn split_debian(
     clients: &GateClients,
+    from: &DebianRecords<'_>,
     hits: Vec<Hit>,
     records: &HashMap<String, Value>,
     budget: Duration,
@@ -283,11 +407,29 @@ async fn split_debian(
             wanted.push(id);
         }
     }
-    let rated = if wanted.is_empty() {
-        HashMap::new()
-    } else {
-        fetch_records(&clients.osv, wanted, budget).await
-    };
+    let mut rated: HashMap<String, Value> = HashMap::new();
+    let mut to_fetch = Vec::new();
+    for id in wanted {
+        let have = records.get(&id).cloned().or_else(|| {
+            from.cache
+                .and_then(|c| c.record_fetched_since(&id, from.now, from.max_age))
+        });
+        match have {
+            Some(rec) => {
+                rated.insert(id, rec);
+            }
+            None => to_fetch.push(id),
+        }
+    }
+    if !to_fetch.is_empty() {
+        let fetched = fetch_records(&clients.osv, to_fetch, budget).await;
+        if let Some(c) = from.cache {
+            for (id, rec) in &fetched {
+                c.put_record(id, rec, from.now);
+            }
+        }
+        rated.extend(fetched);
+    }
 
     let mut out: Vec<Hit> = Vec::new();
     for h in hits {
@@ -429,8 +571,8 @@ mod tests {
     const NPM: &str = "pkg:npm/widget@1.2.0";
     const DEB: &str = "pkg:deb/debian/openssl@1.1.1d-0+deb10u3?distro=debian-10.6";
 
-    fn day(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    fn day(s: &str) -> DateTime<Utc> {
+        format!("{s}T00:00:00Z").parse().unwrap()
     }
 
     fn dot() -> ScanTarget {
@@ -515,7 +657,7 @@ mod tests {
         let osv = osv_with_critical(true).await;
         let r = run(&osv, &opts(Some(Severity::High))).await;
         assert_eq!(r.verdict, Verdict::Fail);
-        assert_eq!(r.source, CheckSource::Osv);
+        assert_eq!(r.source, ScanSource::Osv);
         assert_eq!(r.checked, 1);
         assert_eq!(
             r.findings,
@@ -852,6 +994,109 @@ mod tests {
             still_unverified(&unverified, &findings),
             vec!["pkg:npm/b@1".to_string(), "pkg:npm/c@1".into()]
         );
+    }
+
+    /// OSV answering widget's critical ADV; its record may be read `reads`
+    /// times at most (checked when the server is dropped).
+    async fn osv_counting_reads(reads: u64) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/querybatch"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{"vulns": [{"id": ADV, "modified": "2026-05-01T00:00:00Z"}]}]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vulns/{ADV}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": ADV, "modified": "2026-05-01T00:00:00Z",
+                "database_specific": {"severity": "CRITICAL"},
+                "affected": [{"package": {"ecosystem": "npm", "name": "widget"},
+                    "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.9.1"}]}]}]
+            })))
+            .expect(0..=reads)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn osv_down() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn cached(dir: &std::path::Path, fail_on: Severity) -> ScanOptions {
+        ScanOptions {
+            cache: Some(OsvCache::open(dir).unwrap()),
+            ..opts(Some(fail_on))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_record_is_not_downloaded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let o = cached(dir.path(), Severity::High);
+        let osv = osv_counting_reads(1).await;
+        for _ in 0..2 {
+            let r = scan(&clients(&osv), &dot(), &sbom(), &o, day("2026-11-30"))
+                .await
+                .unwrap();
+            assert_eq!(r.source, ScanSource::Osv);
+            assert_eq!(r.findings[0].severity, Severity::Critical);
+            assert_eq!(r.verdict, Verdict::Fail);
+        }
+    }
+
+    #[tokio::test]
+    async fn osv_down_uses_recent_cached_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let o = cached(dir.path(), Severity::High);
+        let osv = osv_counting_reads(1).await;
+        scan(&clients(&osv), &dot(), &sbom(), &o, day("2026-11-30"))
+            .await
+            .unwrap();
+
+        let mut c = clients(&osv_down().await);
+        c.osv_budget = Duration::from_secs(2);
+        let r = scan(&c, &dot(), &sbom(), &o, day("2026-12-03"))
+            .await
+            .unwrap();
+        assert_eq!(r.source, ScanSource::Cache);
+        assert_eq!(r.cached_at, Some(day("2026-11-30")));
+        assert_eq!(r.verdict, Verdict::Fail);
+        assert!(r.unverified.is_empty());
+
+        // A week later the answers are too old: the GitHub fallback (none
+        // here) decides, so nothing is verified.
+        let r = scan(&c, &dot(), &sbom(), &o, day("2026-12-08"))
+            .await
+            .unwrap();
+        assert_eq!(r.source, ScanSource::Ghsa);
+        assert_eq!(r.verdict, Verdict::Unverified);
+    }
+
+    #[tokio::test]
+    async fn osv_down_with_a_package_missing_from_the_cache_does_not_use_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let o = cached(dir.path(), Severity::High);
+        let osv = osv_counting_reads(1).await;
+        scan(&clients(&osv), &dot(), &sbom(), &o, day("2026-11-30"))
+            .await
+            .unwrap();
+        let doc = json!({"bomFormat": "CycloneDX", "components": [
+            {"purl": NPM}, {"purl": "pkg:npm/gadget@2.0.0"}
+        ]});
+        let two = crate::ingest::sbom::parse(doc.to_string().as_bytes()).unwrap();
+        let mut c = clients(&osv_down().await);
+        c.osv_budget = Duration::from_secs(2);
+        let r = scan(&c, &dot(), &two, &o, day("2026-12-01")).await.unwrap();
+        assert_eq!(r.source, ScanSource::Ghsa);
+        assert_eq!(r.verdict, Verdict::Unverified);
     }
 
     #[test]

@@ -6,8 +6,8 @@ use serde::Serialize;
 
 use crate::auth::KeyInfo;
 use crate::gate::scan::output::count;
-use crate::gate::scan::ScanReport;
-use crate::gate::{split_purl, CheckSource, GateFinding, GateResponse, Verdict};
+use crate::gate::scan::{ScanReport, ScanSource};
+use crate::gate::{split_purl, GateFinding, GateResponse, Verdict};
 use crate::license::LicenseViolation;
 use crate::model::Severity;
 use crate::oath::Oath;
@@ -178,7 +178,12 @@ pub fn gate_report(style: &Style, r: &GateResponse) -> String {
         severity_summary(style, &severities)
     ));
     out.push_str(&licenses_section(style, &r.licenses));
-    out.push_str(&tail(style, &r.unverified, r.verdict, Some(r.source)));
+    out.push_str(&tail(
+        style,
+        &r.unverified,
+        r.verdict,
+        Some(label(&r.source)),
+    ));
     out
 }
 
@@ -221,7 +226,12 @@ pub fn scan_report(style: &Style, r: &ScanReport) -> String {
         severity_summary(style, &severities)
     ));
     out.push_str(&licenses_section(style, &r.licenses));
-    let source = (r.checked > 0).then_some(r.source);
+    let source = (r.checked > 0).then(|| match (r.source, r.cached_at) {
+        (ScanSource::Cache, Some(at)) => {
+            format!("osv answers cached on {}", at.format("%Y-%m-%d %H:%M UTC"))
+        }
+        (s, _) => label(&s),
+    });
     out.push_str(&tail(style, &r.unverified, r.verdict, source));
     out
 }
@@ -253,12 +263,7 @@ fn licenses_section(style: &Style, licenses: &[LicenseViolation]) -> String {
 
 /// Unverified purls and the verdict line. `source` is None when no
 /// advisory database answered for anything.
-fn tail(
-    style: &Style,
-    unverified: &[String],
-    verdict: Verdict,
-    source: Option<CheckSource>,
-) -> String {
+fn tail(style: &Style, unverified: &[String], verdict: Verdict, source: Option<String>) -> String {
     let mut out = String::new();
     for purl in unverified {
         out.push_str(&format!("{} {purl}\n", paint(style, "33", "unverified:")));
@@ -269,7 +274,7 @@ fn tail(
         dim(
             style,
             &match source {
-                Some(s) => format!("(checked against {})", label(&s)),
+                Some(s) => format!("(checked against {s})"),
                 None => "(nothing could be checked)".to_string(),
             }
         )

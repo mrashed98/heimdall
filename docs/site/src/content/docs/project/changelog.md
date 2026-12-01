@@ -11,6 +11,12 @@ binaries, checksums, container image tags and the Helm chart of each version.
 
 ## Unreleased
 
+- **OSV cache for `heimdall scan`.** `--cache-dir` (and the action's `cache`
+  input, on by default) keeps OSV's answers between runs: unchanged advisory
+  records are not downloaded again, and when OSV is down a scan uses answers
+  up to 7 days old and says so. See
+  [OSV cache](/heimdall/guides/ci-scan/#osv-cache).
+
 - **Scan without a server.** `heimdall scan` and a GitHub Action at the root
   of the repository (`uses: mrashed98/heimdall@<tag>`) check an image, a
   directory or an SBOM against OSV, with no Heimdall server, and fail the

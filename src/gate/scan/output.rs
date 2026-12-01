@@ -4,7 +4,8 @@
 use serde_json::{json, Value};
 
 use super::ScanReport;
-use crate::gate::{split_purl, CheckSource, Verdict};
+use super::ScanSource;
+use crate::gate::{split_purl, Verdict};
 use crate::model::Severity;
 use crate::notify::alert::severity_name;
 
@@ -169,9 +170,16 @@ pub fn summary(r: &ScanReport) -> String {
         Verdict::Fail => "❌ fail",
         Verdict::Unverified => "⚠️ unverified",
     };
-    let source = match r.source {
-        CheckSource::Osv => "OSV",
-        CheckSource::Ghsa => "the GitHub Advisory Database",
+    let source = match (r.source, r.cached_at) {
+        (ScanSource::Cache, Some(at)) => {
+            format!(
+                "OSV's answers cached on {} (OSV was down)",
+                at.format("%Y-%m-%d %H:%M UTC")
+            )
+        }
+        (ScanSource::Cache, None) => "OSV's cached answers (OSV was down)".to_string(),
+        (ScanSource::Osv, _) => "OSV".to_string(),
+        (ScanSource::Ghsa, _) => "the GitHub Advisory Database".to_string(),
     };
     let checked = if r.checked == 0 {
         "no package could be checked against an advisory database".to_string()
@@ -285,7 +293,8 @@ mod tests {
             target: "nginx:1.27".into(),
             dir: None,
             verdict: Verdict::Fail,
-            source: CheckSource::Osv,
+            source: ScanSource::Osv,
+            cached_at: None,
             components: 2,
             checked: 2,
             findings: vec![
@@ -380,10 +389,24 @@ mod tests {
     }
 
     #[test]
+    fn summary_says_when_answers_came_from_the_cache() {
+        let mut r = report();
+        r.source = ScanSource::Cache;
+        r.cached_at = Some("2026-11-30T08:15:00Z".parse().unwrap());
+        let s = summary(&r);
+        assert!(
+            s.contains(
+                "checked against OSV's answers cached on 2026-11-30 08:15 UTC (OSV was down)"
+            ),
+            "{s}"
+        );
+    }
+
+    #[test]
     fn summary_says_when_nothing_was_checked() {
         let mut r = report();
         r.checked = 0;
-        r.source = CheckSource::Ghsa;
+        r.source = ScanSource::Ghsa;
         r.unverified = vec![NPM.into(), "pkg:npm/gadget@2.0.0".into()];
         let s = summary(&r);
         assert!(s.contains("no package could be checked"), "{s}");

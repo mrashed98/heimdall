@@ -65,6 +65,7 @@ runners only (amd64 or arm64).
 | `summary` | `true` | Add the report to the job summary. |
 | `fail-build` | `true` | `false` reports a `fail` verdict (a vulnerability at or above `fail-on`, or a license violation) without failing the step. |
 | `fail-on-unverified` | `true` | `false` reports an `unverified` verdict without failing the step. |
+| `cache` | `true` | Keep OSV's answers between runs with `actions/cache` (see [OSV cache](#osv-cache)). |
 | `github-token` | `github.token` | Used for the GitHub Advisory Database fallback when OSV is down. |
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries; the repository must be public. Set it when the action is used locally (`uses: ./`). |
 | `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
@@ -153,6 +154,20 @@ naming the `DSA-` or `DLA-` id ignores all of them. When OSV also reports a
 CVE's `DEBIAN-CVE-` record itself (Debian 12 and later), it joins that CVE's
 finding, so the CVE is still reported once. A finding nothing rates
 stays `unknown`, which ranks between `medium` and `low`.
+
+## OSV cache
+
+With `cache: true` (the default), the action keeps OSV's answers between
+runs with `actions/cache`. Each scan still asks OSV which advisories affect
+each package, so a new advisory is never missed, but an advisory record that
+has not changed since it was cached is not downloaded again.
+
+When OSV is down, a scan whose packages all have a cached answer less than 7
+days old uses the cache: the report says so and gives the date of the oldest
+answer it used. Otherwise the scan falls back to the GitHub Advisory
+Database, as without the cache. Entries not written for 30 days are deleted.
+
+Outside the action, pass `--cache-dir DIR` and keep `DIR` between runs.
 
 ## Without the action
 

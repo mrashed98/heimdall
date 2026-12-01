@@ -180,7 +180,15 @@ pub async fn run(
             // OSV has answered: from here on its hits are kept whatever fails.
             let left = clients.total_budget.saturating_sub(started.elapsed());
             let stored = load_stored(pool, &all).await?;
-            let (hits, unverified, _) = osv_hits(&stored, &clients.osv, &checked, &all, left).await;
+            let (hits, unverified, _) = osv_hits(
+                &stored,
+                &std::collections::HashMap::new(),
+                &clients.osv,
+                &checked,
+                &all,
+                left,
+            )
+            .await;
             (CheckSource::Osv, hits, unverified)
         }
         failed => {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{anyhow, Context};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use url::Url;
@@ -18,7 +18,7 @@ const BATCH_SIZE: usize = 1000;
 /// Safety valve against a server that keeps returning page tokens.
 const MAX_PAGES: usize = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OsvHit {
     pub id: String,
     pub modified: DateTime<Utc>,

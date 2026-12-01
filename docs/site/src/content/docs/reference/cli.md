@@ -115,6 +115,7 @@ heimdall scan --sbom sbom.json --fail-on none --license-allow MIT,Apache-2.0
 | `--sarif FILE` | none | Also write SARIF 2.1.0, for GitHub code scanning. |
 | `--summary FILE` | none | Append a Markdown report, for example to `$GITHUB_STEP_SUMMARY`. |
 | `--syft PATH` | `syft` | The syft binary. |
+| `--cache-dir DIR` | none | Keep OSV's answers in `DIR` between runs: unchanged advisories are not downloaded again, and when OSV is down answers up to 7 days old are used. See [OSV cache](/heimdall/guides/ci-scan/#osv-cache). |
 
 `GITHUB_TOKEN`, when set, allows the GitHub Advisory Database fallback when
 OSV is down.

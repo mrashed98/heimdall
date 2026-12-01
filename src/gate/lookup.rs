@@ -100,10 +100,13 @@ pub(super) async fn load_stored(
 /// is missing, older than OSV's `modified`, or lacks this component's fixed
 /// versions. A hit is never dropped: when its record cannot be fetched in
 /// time, the stored row's severity is used, and without a stored row the hit
-/// is kept as unknown and its purl is reported unverified. Returns the hits,
-/// the unverified purls and the records it fetched.
+/// is kept as unknown and its purl is reported unverified. `known` holds
+/// records already in hand (a scan's cache), used instead of fetching them.
+/// Returns the hits, the unverified purls, and `known` plus the records it
+/// fetched.
 pub(super) async fn osv_hits(
     stored: &HashMap<String, Stored>,
+    known: &HashMap<String, Value>,
     client: &OsvClient,
     checked: &[Checked],
     all: &[Vec<OsvHit>],
@@ -127,12 +130,13 @@ pub(super) async fn osv_hits(
     }
     let to_fetch: Vec<String> = pairs
         .iter()
-        .filter(|p| p.reusable.is_none())
+        .filter(|p| p.reusable.is_none() && !known.contains_key(&p.hit.id))
         .map(|p| p.hit.id.clone())
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let records = fetch_records(client, to_fetch, budget).await;
+    let mut records = fetch_records(client, to_fetch, budget).await;
+    records.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
 
     let mut out = Vec::new();
     let mut unverified: Vec<String> = Vec::new();

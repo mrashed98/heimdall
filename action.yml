@@ -47,6 +47,9 @@ inputs:
   fail-on-unverified:
     description: Fail the step when the verdict is unverified (the advisory databases could not answer for some packages). A scan that could not run fails the step whatever this says.
     default: "true"
+  cache:
+    description: Keep OSV's answers between runs with actions/cache, so unchanged advisories are not downloaded again and, when OSV is down, answers up to 7 days old are used.
+    default: "true"
   github-token:
     description: Token for the GitHub Advisory Database fallback when OSV is down.
     default: ${{ github.token }}
@@ -75,6 +78,16 @@ runs:
         echo "$RUNNER_TEMP/heimdall-bin" >> "$GITHUB_PATH"
         echo "$RUNNER_TEMP/syft-bin" >> "$GITHUB_PATH"
 
+    - name: Restore the OSV cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/heimdall-osv-cache
+        key: heimdall-osv-${{ runner.os }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          heimdall-osv-${{ runner.os }}-${{ github.job }}-
+          heimdall-osv-${{ runner.os }}-
+
     - name: Heimdall scan
       id: scan
       shell: bash
@@ -93,6 +106,7 @@ runs:
         SUMMARY: ${{ inputs.summary }}
         FAIL_BUILD: ${{ inputs.fail-build }}
         FAIL_ON_UNVERIFIED: ${{ inputs.fail-on-unverified }}
+        CACHE_DIR: ${{ inputs.cache == 'true' && format('{0}/heimdall-osv-cache', runner.temp) || '' }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         SYFT_CHECK_FOR_APP_UPDATE: "false"
       run: |
@@ -114,6 +128,7 @@ runs:
         [ "$FAIL_ON_UNKNOWN_LICENSE" = "true" ] && args+=(--fail-on-unknown-license)
         [ -n "$SARIF_FILE" ] && args+=(--sarif "$SARIF_FILE")
         [ "$SUMMARY" = "true" ] && args+=(--summary "$GITHUB_STEP_SUMMARY")
+        [ -n "$CACHE_DIR" ] && args+=(--cache-dir "$CACHE_DIR")
         code=0
         heimdall scan "${args[@]}" || code=$?
         if [ -n "$JSON_FILE" ] && [ -f "$report" ] && ! cp -- "$report" "$JSON_FILE"; then
