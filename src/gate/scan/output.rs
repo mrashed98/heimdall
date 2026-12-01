@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::ScanReport;
-use crate::gate::{split_purl, CheckSource, Verdict};
+use crate::gate::{split_purl, Verdict};
 use crate::model::Severity;
 use crate::notify::alert::severity_name;
 
@@ -169,17 +169,14 @@ pub fn summary(r: &ScanReport) -> String {
         Verdict::Fail => "❌ fail",
         Verdict::Unverified => "⚠️ unverified",
     };
-    let source = match r.source {
-        CheckSource::Osv => "OSV",
-        CheckSource::Ghsa => "the GitHub Advisory Database",
-    };
     let checked = if r.checked == 0 {
         "no package could be checked against an advisory database".to_string()
     } else {
         format!(
-            "{} of {} checked against {source}",
+            "{} of {} checked against {}",
             r.checked,
-            count(r.components, "package", "packages")
+            count(r.components, "package", "packages"),
+            r.source.describe()
         )
     };
     let mut out = format!(
@@ -275,6 +272,7 @@ fn md(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::gate::scan::ScanFinding;
+    use crate::gate::scan::ScanSource;
     use crate::license::{LicenseReason, LicenseViolation};
 
     const ADV: &str = "GHSA-h1gh-h1gh-h1gh";
@@ -285,7 +283,7 @@ mod tests {
             target: "nginx:1.27".into(),
             dir: None,
             verdict: Verdict::Fail,
-            source: CheckSource::Osv,
+            source: ScanSource::Osv,
             components: 2,
             checked: 2,
             findings: vec![
@@ -380,10 +378,25 @@ mod tests {
     }
 
     #[test]
+    fn summary_says_when_answers_came_from_the_cache() {
+        let mut r = report();
+        r.source = ScanSource::Cache {
+            cached_at: "2026-11-30T08:15:00Z".parse().unwrap(),
+        };
+        let s = summary(&r);
+        assert!(
+            s.contains(
+                "checked against OSV's answers cached on 2026-11-30 08:15 UTC, as OSV was down"
+            ),
+            "{s}"
+        );
+    }
+
+    #[test]
     fn summary_says_when_nothing_was_checked() {
         let mut r = report();
         r.checked = 0;
-        r.source = CheckSource::Ghsa;
+        r.source = ScanSource::Ghsa;
         r.unverified = vec![NPM.into(), "pkg:npm/gadget@2.0.0".into()];
         let s = summary(&r);
         assert!(s.contains("no package could be checked"), "{s}");

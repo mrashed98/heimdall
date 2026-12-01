@@ -201,6 +201,12 @@ struct ScanArgs {
     /// Path to the syft binary
     #[arg(long, default_value = "syft")]
     syft: PathBuf,
+    /// Keep OSV's answers in this directory between runs: unchanged
+    /// advisories are not downloaded again, and when OSV is down the cache
+    /// answers if it holds an answer from the last 7 days for every package
+    /// and every record those answers need
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -557,6 +563,11 @@ async fn run_scan(args: ScanArgs) -> anyhow::Result<ScanReport> {
             ignore_unfixed: args.ignore_unfixed,
             ignore,
             licenses: args.licenses.policy(),
+            cache: args
+                .cache_dir
+                .as_deref()
+                .map(scan::OsvCache::open)
+                .transpose()?,
         },
         json: args.json,
         sarif: args.sarif,

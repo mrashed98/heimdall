@@ -72,7 +72,7 @@ pub(super) struct Stored {
 }
 
 /// The stored rows of every advisory OSV reported. A scan without a server
-/// has none and passes an empty map to `osv_hits`.
+/// has none and passes an empty map.
 pub(super) async fn load_stored(
     pool: &PgPool,
     all: &[Vec<OsvHit>],
@@ -96,26 +96,18 @@ pub(super) async fn load_stored(
     .collect())
 }
 
-/// Turn OSV's answer into hits. Records are fetched only when the stored row
-/// is missing, older than OSV's `modified`, or lacks this component's fixed
-/// versions. A hit is never dropped: when its record cannot be fetched in
-/// time, the stored row's severity is used, and without a stored row the hit
-/// is kept as unknown and its purl is reported unverified. Returns the hits,
-/// the unverified purls and the records it fetched.
-pub(super) async fn osv_hits(
+/// Each (advisory, component) pair in OSV's answer once, with what the
+/// stored row can tell us without a fetch.
+fn pairs<'a>(
     stored: &HashMap<String, Stored>,
-    client: &OsvClient,
-    checked: &[Checked],
-    all: &[Vec<OsvHit>],
-    budget: Duration,
-) -> (Vec<Hit>, Vec<String>, HashMap<String, Value>) {
-    // (advisory, component) pairs, deduplicated, with what the stored row
-    // can tell us without a fetch.
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut pairs: Vec<Pair> = Vec::new();
+    checked: &'a [Checked],
+    all: &'a [Vec<OsvHit>],
+) -> Vec<Pair<'a>> {
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    let mut pairs = Vec::new();
     for (c, hits) in checked.iter().zip(all) {
         for hit in hits {
-            if !seen.insert((hit.id.clone(), c.purl.clone())) {
+            if !seen.insert((hit.id.as_str(), c.purl.as_str())) {
                 continue;
             }
             let reusable = stored
@@ -125,18 +117,40 @@ pub(super) async fn osv_hits(
             pairs.push(Pair { c, hit, reusable });
         }
     }
-    let to_fetch: Vec<String> = pairs
-        .iter()
-        .filter(|p| p.reusable.is_none())
-        .map(|p| p.hit.id.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let records = fetch_records(client, to_fetch, budget).await;
+    pairs
+}
 
+/// The advisories whose records `osv_hits` needs: those the stored row is
+/// missing, older than OSV's `modified`, or lacks a component's fixed
+/// versions for.
+pub(super) fn records_needed(
+    stored: &HashMap<String, Stored>,
+    checked: &[Checked],
+    all: &[Vec<OsvHit>],
+) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut ids: Vec<String> = Vec::new();
+    for p in pairs(stored, checked, all) {
+        if p.reusable.is_none() && seen.insert(p.hit.id.as_str()) {
+            ids.push(p.hit.id.clone());
+        }
+    }
+    ids
+}
+
+/// Turn OSV's answer into hits, with `records` (see `records_needed`). A hit
+/// is never dropped: when its record is missing, the stored row's severity
+/// is used, and without a stored row the hit is kept as unknown and its purl
+/// is reported unverified. Returns the hits and the unverified purls.
+pub(super) fn osv_hits(
+    stored: &HashMap<String, Stored>,
+    records: &HashMap<String, Value>,
+    checked: &[Checked],
+    all: &[Vec<OsvHit>],
+) -> (Vec<Hit>, Vec<String>) {
     let mut out = Vec::new();
     let mut unverified: Vec<String> = Vec::new();
-    for Pair { c, hit, reusable } in pairs {
+    for Pair { c, hit, reusable } in pairs(stored, checked, all) {
         let st = stored.get(&hit.id);
         let (sev, fixed_versions) = match (reusable, records.get(&hit.id)) {
             (Some(x), _) => x,
@@ -188,7 +202,7 @@ pub(super) async fn osv_hits(
             oath_ids,
         });
     }
-    (collapse_hits(out), unverified, records)
+    (collapse_hits(out), unverified)
 }
 
 /// Hits on one component that describe one vulnerability (see `collapse`)

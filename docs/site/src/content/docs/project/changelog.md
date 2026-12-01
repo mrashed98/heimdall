@@ -11,6 +11,15 @@ binaries, checksums, container image tags and the Helm chart of each version.
 
 ## Unreleased
 
+- **OSV cache for `heimdall scan`.** `--cache-dir` (and the action's `cache`
+  input, on by default) keeps OSV's answers between runs: unchanged advisory
+  records are not downloaded again, and when OSV is down a scan uses the
+  cache, without a request, if it holds an answer from the last 7 days for every
+  package and every record those answers need, and says so; otherwise it
+  falls back to the GitHub Advisory Database. A Debian CVE whose record cannot be read now
+  leaves its package unverified. See
+  [OSV cache](/heimdall/guides/ci-scan/#osv-cache).
+
 - **Scan without a server.** `heimdall scan` and a GitHub Action at the root
   of the repository (`uses: mrashed98/heimdall@<tag>`) check an image, a
   directory or an SBOM against OSV, with no Heimdall server, and fail the

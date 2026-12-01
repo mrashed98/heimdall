@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 
+use super::records::blocking;
 use super::{
     output, scan, ScanOptions, ScanReport, ScanTarget, SCAN_OSV_BUDGET, SCAN_TOTAL_BUDGET,
 };
@@ -31,8 +32,11 @@ pub async fn run(run: &ScanRun, http: reqwest::Client) -> anyhow::Result<ScanRep
     };
     let sbom = crate::ingest::sbom::parse(&bytes).context("reading the SBOM")?;
     let clients = GateClients::new(http, SCAN_OSV_BUDGET, SCAN_TOTAL_BUDGET);
-    let today = crate::Clock::default().now().date_naive();
-    let report = scan(&clients, &run.target, &sbom, &run.opts, today).await?;
+    let now = crate::Clock::default().now();
+    let report = scan(&clients, &run.target, &sbom, &run.opts, now).await?;
+    if let Some(c) = run.opts.cache.clone() {
+        blocking(move || c.prune()).await;
+    }
 
     if let Some(p) = &run.sarif {
         std::fs::write(p, serde_json::to_vec_pretty(&output::sarif(&report))?)
