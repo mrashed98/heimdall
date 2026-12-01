@@ -147,6 +147,9 @@ ACTION_MUTATIONS = [
      lambda d: literal_keys(d, "osv-${{ github.job }}-" + RUN, "osv-${{ github.job }}-${{ github.run_id }}-"),
      "keeps part of the key's run part"),
     ("constant key", lambda d: literal_keys(d, "heimdall-osv"), "does not name both run_id and run_attempt"),
+    ("key without the run id", lambda d: literal_keys(d, "osv-${{ github.run_attempt }}"), "does not name both run_id and run_attempt"),
+    ("restore key from another step", lambda d: cache_step(d, "restore")["with"].update(
+        {"restore-keys": "${{ steps.scan.outputs.verdict }}"}), "comes from another step than the key"),
     ("key without the attempt", lambda d: literal_keys(d, "osv-${{ github.run_id }}"), "does not name both run_id and run_attempt"),
     ("save under ! always()", lambda d: cache_step(d, "save").update({"if": "! always()"}), "needs `if: always()`"),
     ("written restore key not ending at a separator",

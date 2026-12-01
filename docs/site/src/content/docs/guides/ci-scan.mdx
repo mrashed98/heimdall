@@ -161,10 +161,10 @@ is unverified.
 
 With `cache: true` (the default), the action keeps OSV's answers between
 runs with `actions/cache`, saved after the scan whether it passed or failed.
-The cache is keyed by workflow name, job id, runner OS and scan target.
-Matrix legs of one job on one OS that scan the same target share it, and only
-the first to finish saves it; so do two workflows with the same `name`, and
-callers of one reusable workflow with the same caller name. Each scan still asks OSV which
+The cache is keyed by workflow name, job id, runner OS and scan target, so
+some runs share one: matrix legs of one job on one OS that scan the same
+target (only the first to finish saves it), two workflows with the same
+`name`, and two callers of one reusable workflow under the same caller name. Each scan still asks OSV which
 advisories affect each package, so a new advisory is never missed, but an
 advisory record that is still the version OSV reports is not downloaded
 again. A Debian CVE record, whose version OSV does not report, is downloaded
