@@ -7,9 +7,11 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use heimdall::auth::{CreateKeyRequest, CreateKeyResponse, KeyInfo, Scope};
 use heimdall::client::Client;
 use heimdall::config::HeimdallConfig;
+use heimdall::gate::scan::{self, ScanOptions, ScanReport, ScanRun, ScanTarget};
 use heimdall::gate::{self, GateResponse};
 use heimdall::ingest::manifests::direct_name_keys;
 use heimdall::inventory::sight;
+use heimdall::license::LicensePolicy;
 use heimdall::model::{OathKind, Severity};
 use heimdall::oath::{ExtendBody, NewOathBody, Oath};
 use heimdall::scan_images;
@@ -52,6 +54,9 @@ enum Command {
     },
     /// Hofund: CI gate. Exit 0 pass, 1 fail, 2 unverified or server unreachable
     Gate(GateArgs),
+    /// Scan an image or directory without a server (OSV and a license
+    /// policy). Exit 0 pass, 1 fail, 2 unverified or the scan could not run
+    Scan(ScanArgs),
     /// Oaths (suppressions)
     Oath {
         #[command(subcommand)]
@@ -129,6 +134,73 @@ struct GateArgs {
     /// Accept an SBOM with no components (otherwise the server rejects it)
     #[arg(long)]
     allow_empty: bool,
+    #[command(flatten)]
+    licenses: LicenseArgs,
+}
+
+/// The license policy, checked on the SBOM's own license data.
+#[derive(Args)]
+struct LicenseArgs {
+    /// Only these licenses pass (comma-separated SPDX ids or names; `*`
+    /// is a wildcard). Default: any license not denied
+    #[arg(long)]
+    license_allow: Vec<String>,
+    /// These licenses fail the build, e.g. 'GPL-*,AGPL-*'
+    #[arg(long)]
+    license_deny: Vec<String>,
+    /// A component the SBOM lists no license for fails the build
+    #[arg(long)]
+    fail_on_unknown_license: bool,
+}
+
+impl LicenseArgs {
+    fn policy(&self) -> LicensePolicy {
+        let clean = |v: &[String]| {
+            v.iter()
+                .flat_map(|s| heimdall::license::split_patterns(s))
+                .collect()
+        };
+        LicensePolicy {
+            allow: clean(&self.license_allow),
+            deny: clean(&self.license_deny),
+            fail_unknown: self.fail_on_unknown_license,
+        }
+    }
+}
+
+#[derive(Args)]
+struct ScanArgs {
+    /// What syft scans: dir:PATH or a path starting with / or ., a syft
+    /// source (registry:REF, docker:REF, oci-archive:FILE), else an image
+    /// (local Docker daemon first, then the registry)
+    #[arg(required_unless_present = "sbom", conflicts_with = "sbom")]
+    target: Option<String>,
+    /// Check this CycloneDX JSON SBOM instead of running syft
+    #[arg(long)]
+    sbom: Option<PathBuf>,
+    /// Lowest severity that fails the build, or none to only report
+    #[arg(long, default_value = "high", value_parser = scan::parse_fail_on)]
+    fail_on: scan::FailOn,
+    /// Leave out vulnerabilities that have no fixed version yet
+    #[arg(long)]
+    ignore_unfixed: bool,
+    /// Advisory ids to ignore, .trivyignore format (`ID [exp:YYYY-MM-DD] [words]`)
+    #[arg(long)]
+    ignore_file: Option<PathBuf>,
+    #[command(flatten)]
+    licenses: LicenseArgs,
+    /// Also write the report as JSON to this file
+    #[arg(long)]
+    json: Option<PathBuf>,
+    /// Also write SARIF 2.1.0 (for GitHub code scanning) to this file
+    #[arg(long)]
+    sarif: Option<PathBuf>,
+    /// Append a Markdown summary to this file (e.g. $GITHUB_STEP_SUMMARY)
+    #[arg(long)]
+    summary: Option<PathBuf>,
+    /// Path to the syft binary
+    #[arg(long, default_value = "syft")]
+    syft: PathBuf,
 }
 
 #[derive(Args)]
@@ -440,7 +512,62 @@ async fn run_gate(args: GateArgs) -> anyhow::Result<GateResponse> {
     // A timeout is an error, so it exits 2 like an unreachable server.
     let client = Client::from_env()?.with_timeout(std::time::Duration::from_secs(120))?;
     let body = serde_json::json!({ "sbom": sbom, "direct": direct });
-    client.post_json(&path, &body).await
+    let r: GateResponse = client.post_json(&path, &body).await?;
+    Ok(r.with_licenses(sbom_license_violations(
+        &args.licenses.policy(),
+        text.as_bytes(),
+    )?))
+}
+
+/// License violations in a CycloneDX SBOM.
+fn sbom_license_violations(
+    policy: &LicensePolicy,
+    sbom: &[u8],
+) -> anyhow::Result<Vec<heimdall::license::LicenseViolation>> {
+    if policy.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(policy.violations(&heimdall::ingest::sbom::parse(sbom)?.components))
+}
+
+async fn run_scan(args: ScanArgs) -> anyhow::Result<ScanReport> {
+    use anyhow::Context;
+    let target = match (args.sbom, &args.target) {
+        (Some(path), _) => ScanTarget::Sbom(scan::relative(&path, &std::env::current_dir()?)),
+        (None, Some(t)) => ScanTarget::parse(t, &std::env::current_dir()?),
+        (None, None) => unreachable!("clap requires a target or --sbom"),
+    };
+    let ignore = match &args.ignore_file {
+        Some(p) => {
+            let text =
+                std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+            let (list, warnings) = scan::IgnoreList::parse(&text);
+            for w in warnings {
+                eprintln!("heimdall scan: {}: {w}", p.display());
+            }
+            list
+        }
+        None => scan::IgnoreList::default(),
+    };
+    let run = ScanRun {
+        target,
+        syft: args.syft,
+        opts: ScanOptions {
+            fail_on: args.fail_on.0,
+            ignore_unfixed: args.ignore_unfixed,
+            ignore,
+            licenses: args.licenses.policy(),
+        },
+        json: args.json,
+        sarif: args.sarif,
+        summary: args.summary,
+    };
+    let http = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .context("building the http client")?;
+    scan::run(&run, http).await
 }
 
 /// Scan a Docker host, then ingest in-process or push like cluster Sight.
@@ -671,6 +798,17 @@ async fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Command::Scan(args) => match run_scan(args).await {
+            Ok(r) => {
+                print!("{}", render::scan_report(&style, &r));
+                ExitCode::from(gate::exit_code(r.verdict))
+            }
+            // A scan that could not run vouches for nothing: never "pass".
+            Err(e) => {
+                eprintln!("heimdall scan: {e:#}");
+                ExitCode::from(2)
+            }
+        },
         Command::Baseline { realm, config } => match baseline(&realm, config).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -758,5 +896,72 @@ mod user_cli_tests {
             "secret"
         ])
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod scan_cli_tests {
+    use super::*;
+
+    fn scan_args(args: &[&str]) -> ScanArgs {
+        let mut all = vec!["heimdall", "scan"];
+        all.extend_from_slice(args);
+        match Cli::try_parse_from(all).unwrap().command {
+            Some(Command::Scan(a)) => a,
+            _ => panic!("not a scan"),
+        }
+    }
+
+    #[test]
+    fn scan_parses_fail_on_and_license_lists() {
+        let a = scan_args(&[
+            "alpine:3.20",
+            "--fail-on",
+            "none",
+            "--license-deny",
+            "GPL-*, AGPL-*",
+            "--license-deny",
+            "SSPL-1.0",
+        ]);
+        assert_eq!(a.fail_on, scan::FailOn(None));
+        assert_eq!(
+            a.licenses.policy().deny,
+            vec!["GPL-*", "AGPL-*", "SSPL-1.0"]
+        );
+        let a = scan_args(&["--sbom", "bom.json"]);
+        assert_eq!(a.fail_on, scan::FailOn(Some(Severity::High)));
+        assert!(a.licenses.policy().is_empty());
+    }
+
+    #[test]
+    fn scan_needs_exactly_one_of_target_and_sbom() {
+        assert!(Cli::try_parse_from(["heimdall", "scan"]).is_err());
+        assert!(Cli::try_parse_from(["heimdall", "scan", "dir:.", "--sbom", "b.json"]).is_err());
+    }
+
+    #[test]
+    fn gate_takes_license_flags() {
+        let cli = Cli::try_parse_from([
+            "heimdall",
+            "gate",
+            "--service",
+            "api",
+            "--realm",
+            "dev",
+            "--sbom",
+            "b.json",
+            "--fail-on",
+            "high",
+            "--license-allow",
+            "MIT,Apache-2.0",
+            "--fail-on-unknown-license",
+        ])
+        .unwrap();
+        let Some(Command::Gate(g)) = cli.command else {
+            panic!("not a gate")
+        };
+        let p = g.licenses.policy();
+        assert_eq!(p.allow, vec!["MIT", "Apache-2.0"]);
+        assert!(p.fail_unknown);
     }
 }

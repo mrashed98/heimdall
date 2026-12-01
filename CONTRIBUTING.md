@@ -10,7 +10,7 @@ problem? Please read [SECURITY.md](SECURITY.md) instead of opening an issue.
 
 `main` is protected. Nothing lands on it except through a pull request that:
 
-1. passes every required CI check (formatting, lints, tests, Helm chart validation, dependency audit, image build, console build, docs build);
+1. passes every required CI check (formatting, lints, tests, Helm chart validation, dependency audit, license check, image build, console build, docs build);
 2. is approved by a code owner (see [.github/CODEOWNERS](.github/CODEOWNERS));
 3. has all review conversations resolved;
 4. is up to date with `main` (squash merge keeps history linear);
@@ -27,7 +27,7 @@ Direct pushes and force pushes to `main` are blocked for everyone.
 ## Getting set up
 
 You need Rust (stable), Python 3 with PyYAML, Node 22.23.4 or newer, and
-Docker. The full `make check` also needs helm, kubeconform and cargo-deny.
+Docker. The full `make check` also needs helm, kubeconform, cargo-deny and syft.
 
 ```bash
 git clone https://github.com/mrashed98/heimdall.git
@@ -44,8 +44,8 @@ Run the checks CI runs. Each CI job calls a step of `scripts/check.sh`, so
 these are the same commands:
 
 ```bash
-make check     # every step (needs Postgres, Docker, helm, kubeconform, cargo-deny)
-make lint      # fmt, versions, links, ci-sync, scripts, clippy and web; not test, audit, docs, helm or docker
+make check     # every step (needs Postgres, Docker, helm, kubeconform, cargo-deny, syft)
+make lint      # fmt, versions, links, ci-sync, scripts, clippy and web; not test, audit, licenses, docs, helm or docker
 make hooks     # before every commit: `make fast` on the staged files, then `make review`
 ```
 

@@ -25,6 +25,7 @@ PLACES = [
     ("deploy/helm/heimdall/Chart.yaml", rf"^version: {V}$"),
     ("deploy/helm/heimdall/Chart.yaml", rf'^appVersion: "{V}"$'),
     (".github/actions/gate/action.yml", rf"a tag such as v{V}"),
+    ("action.yml", rf"a tag such as v{V}"),
     ("README.md", rf"ghcr\.io/mrashed98/heimdall(?:-scanner)?:{V}"),
     ("README.md", rf"the Bifröst · v{V}"),
     ("README.md", rf"actions/gate@v{V}"),
@@ -38,6 +39,7 @@ PLACES = [
     ("docs/site/src/content/docs/guides/ci-gate.mdx", rf"actions/gate@v{V}"),
     ("docs/site/src/content/docs/guides/ci-gate.mdx", rf"such as `v{V}`"),
     ("docs/site/src/content/docs/guides/ci-gate.mdx", rf"\(`@v{V}`\)"),
+    ("docs/site/src/content/docs/guides/ci-scan.mdx", rf"such as `v{V}`"),
 ]
 PLACES = [(f, p.replace(" ", r"\s+")) for f, p in PLACES]
 

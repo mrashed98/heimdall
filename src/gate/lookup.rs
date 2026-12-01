@@ -61,7 +61,7 @@ pub(super) fn checkable(purls: &[String]) -> Vec<Checked> {
 
 /// The parts of a stored advisory row the gate can reuse.
 #[derive(sqlx::FromRow)]
-struct Stored {
+pub(super) struct Stored {
     id: String,
     modified: DateTime<Utc>,
     severity: Severity,
@@ -71,19 +71,12 @@ struct Stored {
     cve_id: Option<String>,
 }
 
-/// Turn OSV's answer into hits. Records are fetched only when the stored row
-/// is missing, older than OSV's `modified`, or lacks this component's fixed
-/// versions. A hit is never dropped: when its record cannot be fetched in
-/// time, the stored row's severity is used, and without a stored row the hit
-/// is kept as unknown and its purl is reported unverified. Returns the hits
-/// and the unverified purls; a database error is an `Err`.
-pub(super) async fn osv_hits(
+/// The stored rows of every advisory OSV reported. A scan without a server
+/// has none and passes an empty map to `osv_hits`.
+pub(super) async fn load_stored(
     pool: &PgPool,
-    client: &OsvClient,
-    checked: &[Checked],
     all: &[Vec<OsvHit>],
-    budget: Duration,
-) -> anyhow::Result<(Vec<Hit>, Vec<String>)> {
+) -> anyhow::Result<HashMap<String, Stored>> {
     let ids: Vec<String> = all
         .iter()
         .flatten()
@@ -91,7 +84,7 @@ pub(super) async fn osv_hits(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let stored: HashMap<String, Stored> = sqlx::query_as::<_, Stored>(
+    Ok(sqlx::query_as::<_, Stored>(
         "select id, modified, severity, fixed, scores ? 'nvd' as has_nvd, aliases, cve_id \
          from advisories where id = any($1)",
     )
@@ -100,8 +93,22 @@ pub(super) async fn osv_hits(
     .await?
     .into_iter()
     .map(|s| (s.id.clone(), s))
-    .collect();
+    .collect())
+}
 
+/// Turn OSV's answer into hits. Records are fetched only when the stored row
+/// is missing, older than OSV's `modified`, or lacks this component's fixed
+/// versions. A hit is never dropped: when its record cannot be fetched in
+/// time, the stored row's severity is used, and without a stored row the hit
+/// is kept as unknown and its purl is reported unverified. Returns the hits,
+/// the unverified purls and the records it fetched.
+pub(super) async fn osv_hits(
+    stored: &HashMap<String, Stored>,
+    client: &OsvClient,
+    checked: &[Checked],
+    all: &[Vec<OsvHit>],
+    budget: Duration,
+) -> (Vec<Hit>, Vec<String>, HashMap<String, Value>) {
     // (advisory, component) pairs, deduplicated, with what the stored row
     // can tell us without a fetch.
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -181,7 +188,7 @@ pub(super) async fn osv_hits(
             oath_ids,
         });
     }
-    Ok((collapse_hits(out), unverified))
+    (collapse_hits(out), unverified, records)
 }
 
 /// Hits on one component that describe one vulnerability (see `collapse`)
@@ -250,7 +257,7 @@ fn stored_fixed(s: &Stored, name_key: &str) -> Option<Vec<String>> {
 /// Fetch OSV records, `FETCH_CONCURRENCY` at a time, until `budget` runs
 /// out. Records that fail or are still pending at the deadline are left out
 /// of the map; the caller decides what a missing record means.
-async fn fetch_records(
+pub(super) async fn fetch_records(
     client: &OsvClient,
     ids: Vec<String>,
     budget: Duration,
@@ -289,9 +296,10 @@ async fn fetch_records(
 
 /// The fallback. Returns the hits and the purls nothing vouched for:
 /// everything when GHSA is unavailable or fails, otherwise the components
-/// in ecosystems GitHub does not track.
+/// in ecosystems GitHub does not track. Without a `pool` (a scan without a
+/// server) no stored aliases or NVD severities are added.
 pub(super) async fn ghsa_hits(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     client: Option<&GhsaClient>,
     checked: &[Checked],
     budget: Duration,
@@ -325,12 +333,17 @@ pub(super) async fn ghsa_hits(
             // Stored advisories that are this GHSA advisory under another id
             // (a CVE, a GO- id): oaths may be filed under those, and NVD may
             // have rated it higher.
-            let known: Vec<(String, Option<String>, Severity)> = sqlx::query_as(
-                "select id, cve_id, severity from advisories where id = $1 or $1 = any(aliases)",
-            )
-            .bind(&h.id)
-            .fetch_all(pool)
-            .await?;
+            let known: Vec<(String, Option<String>, Severity)> = match pool {
+                Some(pool) => {
+                    sqlx::query_as(
+                        "select id, cve_id, severity from advisories where id = $1 or $1 = any(aliases)",
+                    )
+                    .bind(&h.id)
+                    .fetch_all(pool)
+                    .await?
+                }
+                None => Vec::new(),
+            };
             let mut oath_ids = vec![h.id.clone()];
             let mut sev = h.severity;
             for (id, cve, stored_sev) in known {

@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH:/opt/homebrew/bin"
 export DATABASE_URL="${DATABASE_URL:-postgres://heimdall:heimdall@localhost:5433/heimdall}"
 
-STEPS=(fmt versions links ci-sync scripts clippy test audit web docs helm docker)
+STEPS=(fmt versions links ci-sync scripts clippy test audit licenses web docs helm docker)
 
 need() {
   command -v "$1" >/dev/null || { echo "check.sh: '$1' is not installed; $2" >&2; exit 1; }
@@ -43,6 +43,36 @@ step_test() {
 step_audit() {
   need cargo-deny "install it: brew install cargo-deny (or cargo install cargo-deny)"
   cargo deny check advisories licenses bans sources
+}
+# Licenses of the JavaScript the binary embeds (web/) and of the docs
+# site's build (docs/site/), checked with `heimdall scan`: deny.toml's list
+# for Rust crates, plus licenses only npm packages use.
+step_licenses() {
+  need syft "install it: scripts/install-syft.sh <dir> (or brew install syft)"
+  local rust npm_only docs_build_only
+  rust="$(python3 - <<'PY'
+import re, sys
+text = re.sub(r"#[^\n]*", "", open("deny.toml").read())
+block = re.search(r"^\[licenses\][^\[]*?^allow\s*=\s*\[(.*?)\]", text, re.S | re.M)
+ids = re.findall(r'"([^"]+)"', block.group(1)) if block else []
+if not ids:
+    sys.exit("check.sh: no [licenses] allow list found in deny.toml")
+print(",".join(ids))
+PY
+)"
+  npm_only="CC0-1.0,BlueOak-1.0.0,MPL-2.0,OFL-1.1"
+  docs_build_only="LGPL-3.0-or-later"
+  # The console's packages are all devDependencies, yet vite bundles them.
+  export SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true
+  # Lockfiles only, as in CI: a local node_modules adds what its packages
+  # ship (their own CI files), not what the build uses.
+  export SYFT_EXCLUDE='**/node_modules/**'
+  # Build scripts run without GITHUB_TOKEN; only the scan (the GitHub
+  # Advisory Database fallback) gets it.
+  env -u GITHUB_TOKEN cargo build --quiet --bin heimdall
+  local scan=(cargo run --quiet --bin heimdall -- --no-color scan --fail-on none --fail-on-unknown-license)
+  "${scan[@]}" dir:web --license-allow "$rust,$npm_only"
+  "${scan[@]}" dir:docs/site --license-allow "$rust,$npm_only,$docs_build_only"
 }
 step_web() { (cd web && npm run check && npm test && npm run build); }
 step_docs() { (cd docs/site && npm run build); }

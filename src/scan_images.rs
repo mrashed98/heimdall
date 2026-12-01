@@ -59,7 +59,7 @@ pub async fn run(client: &Client, syft: &Path, max: usize) -> anyhow::Result<Sca
 }
 
 async fn scan_one(client: &Client, syft: &Path, item: &Pending) -> anyhow::Result<()> {
-    let sbom = run_syft(syft, &item.image_ref).await?;
+    let sbom = run_syft(syft, &[format!("registry:{}", item.image_ref)]).await?;
     let path = format!(
         "/api/v1/ingest/image/{}?image_ref={}",
         Client::encode_segment(&item.digest),
@@ -82,12 +82,15 @@ async fn report_failure(client: &Client, item: &Pending, error: &str) -> anyhow:
     Ok(())
 }
 
-/// Run syft and return its stdout (the CycloneDX JSON). DOCKER_CONFIG and
-/// the rest of the environment are inherited for registry credentials.
-async fn run_syft(syft: &Path, image_ref: &str) -> anyhow::Result<Vec<u8>> {
+/// Run syft on `source` (`registry:REF`, `dir:PATH`, ... and any flags that
+/// choose the source) and return its stdout (the CycloneDX JSON).
+/// DOCKER_CONFIG and the rest of the environment are inherited for registry
+/// credentials.
+pub async fn run_syft(syft: &Path, source: &[String]) -> anyhow::Result<Vec<u8>> {
     let child = Command::new(syft)
-        .arg(format!("registry:{image_ref}"))
+        .args(source)
         .args(["-o", "cyclonedx-json"])
+        .env("SYFT_CHECK_FOR_APP_UPDATE", "false")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -123,7 +126,7 @@ mod tests {
     const SBOM: &str = include_str!("../tests/fixtures/sbom/go-service.cdx.json");
 
     /// A stand-in for syft: prints the fixture SBOM, or fails when the image
-    /// reference contains "bad". `$1` is `registry:<image_ref>`.
+    /// reference contains "bad" or `$1` is not `registry:<image_ref>`.
     fn fake_syft(dir: &Path) -> std::path::PathBuf {
         let fixture = dir.join("sbom.json");
         std::fs::write(&fixture, SBOM).unwrap();
@@ -131,7 +134,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ncase \"$1\" in\n  *bad*) echo 'boom: cannot pull' >&2; exit 1;;\nesac\n\
+                "#!/bin/sh\ncase \"$1\" in\n  registry:*bad*) echo 'boom: cannot pull' >&2; exit 1;;\n  registry:*) ;;\n  *) exit 4;;\nesac\n\
                  [ \"$2\" = \"-o\" ] && [ \"$3\" = \"cyclonedx-json\" ] || exit 3\ncat {}\n",
                 fixture.display()
             ),

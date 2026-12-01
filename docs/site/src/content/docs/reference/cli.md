@@ -21,6 +21,7 @@ prints the version.
 |---|---|---|
 | [`serve`](#heimdall-serve) | Run the server, or validate the config. | `DATABASE_URL` |
 | [`gate`](#heimdall-gate) | Hofund, the CI gate. | ingest key |
+| [`scan`](#heimdall-scan) | Scan an image or directory in CI, without a server. | syft (not with `--sbom`) |
 | [`oath`](#heimdall-oath) | Snooze, ignore, list, extend, revoke oaths. | admin key (`list`: read) |
 | [`user`](#heimdall-user) | Manage local users directly. | `DATABASE_URL`, config |
 | [`keys`](#heimdall-keys) | Create, list, revoke API keys. | admin key |
@@ -71,17 +72,62 @@ heimdall gate --service api --realm dev-k3s --sbom sbom.json --fail-on high
 | `--branch NAME` | `$GITHUB_REF_NAME` | Branch being built. Required if the variable is not set. |
 | `--default-branch NAME` | from `$GITHUB_EVENT_PATH` | The repository's default branch. Required if the event file has no `repository.default_branch`. |
 | `--allow-empty` | off | Accept an SBOM with no components. Without it the server refuses one (exit `2`), so a broken SBOM step cannot empty the service's inventory. |
+| `--license-allow LIST` | empty | Only these licenses pass: comma-separated SPDX ids or names, `*` is a wildcard. Empty allows any license not denied. |
+| `--license-deny LIST` | empty | These licenses fail the build, for example `'GPL-*,AGPL-*'`. |
+| `--fail-on-unknown-license` | off | A component the SBOM lists no license for fails the build. |
+
+The license flags are checked by the CLI on `--sbom`; the server is not asked.
+See [License policy](/heimdall/guides/ci-scan/#license-policy).
 
 **Exit codes**
 
 | Code | Meaning |
 |---|---|
 | `0` | Pass. |
-| `1` | Vulnerabilities at or above `--fail-on`, outside an active oath. |
+| `1` | Vulnerabilities at or above `--fail-on` outside an active oath, or a license violation. |
 | `2` | Unverified, or any error (server unreachable, bad response, bad input). Errors print `hofund: ...` and never pass silently. |
 
 The client waits up to 120 seconds; the server answers within 60. See the
 [CI gate guide](/heimdall/guides/ci-gate/).
+
+## `heimdall scan`
+
+Check an image, a directory or an SBOM against OSV and a license policy,
+with no server. Prints a report, exits `0`, `1` or `2`.
+
+```bash
+heimdall scan alpine:3.20 --fail-on high --license-deny 'GPL-*,AGPL-*'
+heimdall scan . --sarif heimdall.sarif --summary summary.md
+heimdall scan --sbom sbom.json --fail-on none --license-allow MIT,Apache-2.0
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `TARGET` | one of `TARGET` and `--sbom` | What syft scans: a directory (`dir:PATH`, or a path starting with `/` or `.`), a syft source (`registry:REF`, `docker:REF`, `oci-archive:FILE`), else an image, read from the local Docker daemon or else the registry. |
+| `--sbom FILE` | | Check this CycloneDX JSON SBOM instead of running syft. |
+| `--fail-on SEVERITY` | `high` | Lowest severity that fails the build, or `none` to report vulnerabilities without failing on them. |
+| `--ignore-unfixed` | off | Leave out vulnerabilities with no fixed version yet. |
+| `--ignore-file FILE` | none | Advisory ids to ignore, in the `.trivyignore` format: `ID [exp:YYYY-MM-DD]`, other words allowed. A line with an unreadable date is skipped with a warning. |
+| `--license-allow LIST` | empty | Only these licenses pass. |
+| `--license-deny LIST` | empty | These licenses fail the build. |
+| `--fail-on-unknown-license` | off | A component with no license data fails the build. |
+| `--json FILE` | none | Also write the report as JSON. |
+| `--sarif FILE` | none | Also write SARIF 2.1.0, for GitHub code scanning. |
+| `--summary FILE` | none | Append a Markdown report, for example to `$GITHUB_STEP_SUMMARY`. |
+| `--syft PATH` | `syft` | The syft binary. |
+
+`GITHUB_TOKEN`, when set, allows the GitHub Advisory Database fallback when
+OSV is down.
+
+**Exit codes**
+
+| Code | Meaning |
+|---|---|
+| `0` | Pass. |
+| `1` | A vulnerability at or above `--fail-on` that is not ignored, or a license violation. |
+| `2` | Unverified (some packages could not be checked and `--fail-on` is not `none`), or the scan could not run. Errors print `heimdall scan: ...`; a bad flag prints clap's `error: ...`. |
+
+See [Scanning in CI without a server](/heimdall/guides/ci-scan/).
 
 ## `heimdall oath`
 
@@ -222,7 +268,8 @@ the watcher at the Bifröst · v0.1.0
 
 | Command | Codes |
 |---|---|
-| `gate` | `0` pass, `1` vulnerabilities, `2` unverified or error. |
+| `gate` | `0` pass, `1` vulnerabilities or a license violation, `2` unverified or error. |
+| `scan` | `0` pass, `1` vulnerabilities or a license violation, `2` unverified or error. |
 | `scan-images` | `0` unless every attempted image failed, then `1`. |
 | everything else | `0` success, `1` error (message on stderr as `error: ...`). |
 

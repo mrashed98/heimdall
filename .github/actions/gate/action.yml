@@ -1,5 +1,5 @@
 name: Heimdall gate (Hofund)
-description: Generate an SBOM with syft and block the build when Heimdall finds vulnerabilities.
+description: Generate an SBOM with syft and block the build when Heimdall finds vulnerabilities or a license the policy rejects.
 inputs:
   service:
     description: Service name (same name Sight uses in the cluster).
@@ -20,67 +20,35 @@ inputs:
     description: API key with ingest scope.
     required: true
   repository:
-    description: GitHub repository (owner/name) that publishes the heimdall release binaries.
+    description: GitHub repository (owner/name) that publishes the heimdall release binaries; the repository must be public.
     default: ${{ github.action_repository }}
   version:
     description: Heimdall release to download (a tag such as v0.6.0, or latest).
     default: latest
+  license-allow:
+    description: Only these licenses pass (comma-separated SPDX ids or names, `*` wildcard). Empty allows any license not denied.
+    default: ""
+  license-deny:
+    description: These licenses fail the build, e.g. "GPL-*,AGPL-*".
+    default: ""
+  fail-on-unknown-license:
+    description: Fail when the SBOM lists no license for a component.
+    default: "false"
 runs:
   using: composite
   steps:
-    - name: Install heimdall
+    # The scripts live in this repository, three levels above this action.
+    - name: Install heimdall and syft
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
         REPO: ${{ inputs.repository }}
-        GH_TOKEN: ${{ github.token }}
-        RUNNER_OS_NAME: ${{ runner.os }}
-        RUNNER_ARCH_NAME: ${{ runner.arch }}
       run: |
         set -euo pipefail
-        [ -n "$REPO" ] || { echo "heimdall gate: the 'repository' input is empty (github.action_repository is not set for local or some runner uses). Set repository: owner/name." >&2; exit 2; }
-        [ "$RUNNER_OS_NAME" = "Linux" ] || { echo "heimdall gate supports Linux runners only" >&2; exit 2; }
-        case "$RUNNER_ARCH_NAME" in
-          X64) arch=amd64 ;;
-          ARM64) arch=arm64 ;;
-          *) echo "unsupported runner arch $RUNNER_ARCH_NAME" >&2; exit 2 ;;
-        esac
-        bin="$RUNNER_TEMP/heimdall-bin"
-        mkdir -p "$bin"
-        asset="heimdall-linux-${arch}"
-        if [ "$VERSION" = "latest" ]; then
-          url="https://github.com/${REPO}/releases/latest/download/${asset}"
-        else
-          url="https://github.com/${REPO}/releases/download/${VERSION}/${asset}"
-        fi
-        curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -o "$bin/heimdall" "$url"
-        chmod +x "$bin/heimdall"
-        echo "$bin" >> "$GITHUB_PATH"
-
-    - name: Install syft (pinned, checksum verified)
-      shell: bash
-      env:
-        RUNNER_ARCH_NAME: ${{ runner.arch }}
-      run: |
-        set -euo pipefail
-        # Checksums from syft_1.57.1_checksums.txt on the GitHub release.
-        SYFT_VERSION=1.57.1
-        case "$RUNNER_ARCH_NAME" in
-          X64)
-            arch=amd64
-            sha=bf52519eb57f675d47c07d43213cb6dff6449f3d6d1147ff6701ed91f44eef0c ;;
-          ARM64)
-            arch=arm64
-            sha=aa3d3e07344f590bcce8d31043b752daa76c8a56c2aa34ceeee63c6168152582 ;;
-          *) echo "unsupported runner arch $RUNNER_ARCH_NAME" >&2; exit 2 ;;
-        esac
-        tmp="$(mktemp -d)"
-        curl -fsSL -o "$tmp/syft.tgz" \
-          "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_${arch}.tar.gz"
-        echo "${sha}  $tmp/syft.tgz" | sha256sum -c -
-        tar -xzf "$tmp/syft.tgz" -C "$tmp" syft
-        mkdir -p "$RUNNER_TEMP/syft-bin"
-        mv "$tmp/syft" "$RUNNER_TEMP/syft-bin/syft"
+        root="$GITHUB_ACTION_PATH/../../.."
+        "$root/scripts/install-heimdall.sh" "$RUNNER_TEMP/heimdall-bin"
+        "$root/scripts/install-syft.sh" "$RUNNER_TEMP/syft-bin"
+        echo "$RUNNER_TEMP/heimdall-bin" >> "$GITHUB_PATH"
         echo "$RUNNER_TEMP/syft-bin" >> "$GITHUB_PATH"
 
     - name: Generate SBOM
@@ -99,13 +67,17 @@ runs:
         REALM: ${{ inputs.realm }}
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
+        LICENSE_ALLOW: ${{ inputs.license-allow }}
+        LICENSE_DENY: ${{ inputs.license-deny }}
+        FAIL_ON_UNKNOWN_LICENSE: ${{ inputs.fail-on-unknown-license }}
       # Branch comes from GITHUB_REF_NAME and the default branch from
       # GITHUB_EVENT_PATH; both are set by the runner. Exit 0 pass, 1
-      # vulnerabilities, 2 could not verify.
+      # vulnerabilities or a rejected license, 2 could not verify.
       run: |
-        heimdall gate \
-          --service "$SERVICE" \
-          --realm "$REALM" \
-          --sbom "$RUNNER_TEMP/sbom.json" \
-          --fail-on "$FAIL_ON" \
-          --repo-root "$SCAN_PATH"
+        set -euo pipefail
+        args=(--service "$SERVICE" --realm "$REALM" --sbom "$RUNNER_TEMP/sbom.json"
+              --fail-on "$FAIL_ON" --repo-root "$SCAN_PATH")
+        [ -n "$LICENSE_ALLOW" ] && args+=(--license-allow "$LICENSE_ALLOW")
+        [ -n "$LICENSE_DENY" ] && args+=(--license-deny "$LICENSE_DENY")
+        [ "$FAIL_ON_UNKNOWN_LICENSE" = "true" ] && args+=(--fail-on-unknown-license)
+        heimdall gate "${args[@]}"

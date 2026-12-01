@@ -5,7 +5,10 @@ use comfy_table::{Attribute, Cell, Color, Table};
 use serde::Serialize;
 
 use crate::auth::KeyInfo;
+use crate::gate::scan::output::count;
+use crate::gate::scan::ScanReport;
 use crate::gate::{split_purl, CheckSource, GateFinding, GateResponse, Verdict};
+use crate::license::LicenseViolation;
 use crate::model::Severity;
 use crate::oath::Oath;
 use crate::server::{FindingRow, RealmRow};
@@ -136,11 +139,11 @@ fn gate_table(style: &Style, findings: &[GateFinding]) -> Table {
 }
 
 /// "2 high, 1 medium", or "none".
-fn severity_summary(style: &Style, findings: &[GateFinding]) -> String {
+fn severity_summary(style: &Style, severities: &[Severity]) -> String {
     let parts: Vec<String> = SEVERITIES
         .iter()
         .filter_map(|sev| {
-            let n = findings.iter().filter(|f| f.severity == *sev).count();
+            let n = severities.iter().filter(|s| *s == sev).count();
             (n > 0).then(|| paint(style, severity_code(*sev), &format!("{n} {}", label(sev))))
         })
         .collect();
@@ -169,20 +172,107 @@ pub fn gate_report(style: &Style, r: &GateResponse) -> String {
     if !r.findings.is_empty() {
         out.push_str(&format!("{}\n", gate_table(style, &r.findings)));
     }
+    let severities: Vec<Severity> = r.findings.iter().map(|f| f.severity).collect();
     out.push_str(&format!(
         "findings: {}\n",
-        severity_summary(style, &r.findings)
+        severity_summary(style, &severities)
     ));
-    for purl in &r.unverified {
+    out.push_str(&licenses_section(style, &r.licenses));
+    out.push_str(&tail(style, &r.unverified, r.verdict, Some(r.source)));
+    out
+}
+
+/// `heimdall scan`'s terminal report: the gate's layout, with ignored
+/// findings marked instead of oaths.
+pub fn scan_report(style: &Style, r: &ScanReport) -> String {
+    let title = format!(
+        "Heimdall scan: {} ({})",
+        r.target,
+        count(r.components, "component", "components")
+    );
+    let mut out = format!("{}\n", bold(style, &title));
+    if !r.findings.is_empty() {
+        let header = format!("VERSION {} FIXED", arrow(style));
+        let mut table = new_table(
+            style,
+            &["SEVERITY", "ADVISORY", "PACKAGE", &header, "IGNORED"],
+        );
+        for f in &r.findings {
+            let (package, current) = split_purl(&f.purl);
+            let fixed = f.fixed.as_deref().unwrap_or("-");
+            table.add_row(vec![
+                severity_cell(style, f.severity),
+                Cell::new(&f.advisory),
+                Cell::new(package),
+                Cell::new(format!("{current} {} {fixed}", arrow(style))),
+                Cell::new(if f.ignored { "yes" } else { "-" }),
+            ]);
+        }
+        out.push_str(&format!("{table}\n"));
+    }
+    let severities: Vec<Severity> = r
+        .findings
+        .iter()
+        .filter(|f| !f.ignored)
+        .map(|f| f.severity)
+        .collect();
+    out.push_str(&format!(
+        "findings: {}\n",
+        severity_summary(style, &severities)
+    ));
+    out.push_str(&licenses_section(style, &r.licenses));
+    let source = (r.checked > 0).then_some(r.source);
+    out.push_str(&tail(style, &r.unverified, r.verdict, source));
+    out
+}
+
+/// The license violations as a table, or nothing when there are none.
+fn licenses_section(style: &Style, licenses: &[LicenseViolation]) -> String {
+    if licenses.is_empty() {
+        return String::new();
+    }
+    let mut table = new_table(style, &["PACKAGE", "VERSION", "LICENSE", "PROBLEM"]);
+    for v in licenses {
+        let (package, version) = split_purl(&v.purl);
+        table.add_row(vec![
+            Cell::new(package),
+            Cell::new(version),
+            Cell::new(v.license_list()),
+            Cell::new(paint(style, "31", v.reason.as_str())),
+        ]);
+    }
+    format!(
+        "{table}\nlicenses: {}\n",
+        paint(
+            style,
+            "31",
+            &count(licenses.len(), "violation", "violations")
+        )
+    )
+}
+
+/// Unverified purls and the verdict line. `source` is None when no
+/// advisory database answered for anything.
+fn tail(
+    style: &Style,
+    unverified: &[String],
+    verdict: Verdict,
+    source: Option<CheckSource>,
+) -> String {
+    let mut out = String::new();
+    for purl in unverified {
         out.push_str(&format!("{} {purl}\n", paint(style, "33", "unverified:")));
     }
-    let source = match r.source {
-        CheckSource::Osv | CheckSource::Ghsa => label(&r.source),
-    };
     out.push_str(&format!(
         "verdict: {} {}\n",
-        verdict_word(style, r.verdict),
-        dim(style, &format!("(checked against {source})"))
+        verdict_word(style, verdict),
+        dim(
+            style,
+            &match source {
+                Some(s) => format!("(checked against {})", label(&s)),
+                None => "(nothing could be checked)".to_string(),
+            }
+        )
     ));
     out
 }
@@ -301,6 +391,7 @@ pub fn realms_table(style: &Style, realms: &[RealmRow]) -> String {
 mod tests {
     use super::*;
     use crate::gate::{CheckSource, GateFinding, Verdict};
+    use crate::license::LicenseReason;
 
     fn finding(sev: Severity, adv: &str, oath: Option<i64>) -> GateFinding {
         GateFinding {
@@ -323,6 +414,7 @@ mod tests {
                 finding(Severity::High, "CVE-2026-0002", None),
             ],
             unverified: vec![],
+            licenses: vec![],
         };
         let out = gate_report(&Style::plain(), &r);
         assert!(!out.contains('\x1b'));
@@ -352,11 +444,34 @@ mod tests {
             source: CheckSource::Ghsa,
             findings: vec![],
             unverified: vec!["pkg:deb/debian/libssl3@3.0.11".into()],
+            licenses: vec![],
         };
         let out = gate_report(&Style::plain(), &r);
         assert!(out.contains("UNVERIFIED"));
         assert!(out.contains("pkg:deb/debian/libssl3@3.0.11"));
         assert!(out.contains("ghsa"));
+    }
+
+    #[test]
+    fn gate_report_lists_license_violations() {
+        let r = GateResponse {
+            verdict: Verdict::Fail,
+            source: CheckSource::Osv,
+            findings: vec![],
+            unverified: vec![],
+            licenses: vec![LicenseViolation {
+                purl: "pkg:npm/gadget@2.0.0".into(),
+                licenses: vec!["AGPL-3.0-only".into()],
+                reason: LicenseReason::Denied,
+                locations: vec![],
+            }],
+        };
+        let out = gate_report(&Style::plain(), &r);
+        assert!(out.contains("pkg:npm/gadget"), "{out}");
+        assert!(out.contains("AGPL-3.0-only"), "{out}");
+        assert!(out.contains("denied"), "{out}");
+        assert!(out.contains("licenses: 1 violation\n"), "{out}");
+        assert!(out.contains("FAIL"), "{out}");
     }
 
     #[test]
