@@ -7,6 +7,13 @@ Heimdall checks **every component** against two advisory databases, and does not
 mirror either of them
 ([ADR 0002](/heimdall/decisions/0002-advisories-without-mirrors/)).
 
+![Animated diagram: a component (a package URL and version) is checked against OSV and NVD. Records for the same CVE collapse into one advisory, which becomes a finding; an oath can snooze or ignore it; a new finding sends one alert.](/heimdall/diagrams/matching.gif)
+
+In short: a component is checked against OSV and NVD, records for the same CVE
+become **one advisory**, the match becomes a **finding**, an
+[oath](/heimdall/guides/oaths/) can set it aside, and a new finding alerts
+**once**. The sections below explain each step.
+
 ## OSV
 
 [OSV.dev](https://osv.dev) is the primary source. Heimdall sends all unique

@@ -10,6 +10,10 @@ every component against OSV live, applies your oaths and answers **pass**,
 **fail** or **unverified**. The answer is synchronous: there is no polling.
 It can also fail the build on licenses, checked on the same SBOM.
 
+![Animated diagram: git push, build, syft makes a CycloneDX SBOM, heimdall gate sends it to the Heimdall server, which checks OSV (GitHub as a fallback) and your oaths. On the default branch the SBOM also becomes inventory. The gate exits 0 (pass), 1 (fail) or 2 (unverified).](/heimdall/diagrams/ci-gate.gif)
+
+The three [exit codes](#exit-codes) are explained below.
+
 To scan without a server (GitHub-hosted runners, or in place of
 trivy-action), see [Scanning in CI without a server](/heimdall/guides/ci-scan/).
 

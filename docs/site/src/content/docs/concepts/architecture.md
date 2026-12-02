@@ -3,21 +3,27 @@ title: Architecture
 description: How Heimdall is put together, from the Bifröst API to Postgres.
 ---
 
-```text
-          CI pipelines                        k3s cluster (realm: dev-k3s)
-   (syft SBOM -> heimdall gate)        ┌──────────────────────────────────────┐
-              │                        │  Heimdall pod (1 binary, 1 GB/1 CPU)  │
-              ▼                        │   ├─ Bifröst  (axum HTTP API)          │
-        ┌───────────┐   HTTPS          │   ├─ Sight    (kube-rs cluster scan)   │
-        │  Bifröst  │◄─────────────────┤   ├─ Watchers (tokio scheduled tasks)  │
-        └───────────┘                  │   ├─ Matcher  (inventory × advisories) │
-                                       │   ├─ Gjallarhorn (alert channels)      │
-  Image SBOM CronJob (syft) ──POST────►│   └─ /metrics, OTLP ──► OTel collector │
-  (own limits, per unique digest)      └──────────────────────────────────────┘
-                                                       │ sqlx
-                                                       ▼
-                                             Postgres VM (existing)
-```
+![Animated diagram of Heimdall's architecture. Inputs on the left (your cluster, CI, the image SBOM CronJob and you) reach Sight and Bifröst inside the Heimdall pod. Scheduled loops refresh advisory feeds and Watchers poll release sources. The matcher joins inventory with advisories in Postgres, and Gjallarhorn sends alerts to your channels.](/heimdall/diagrams/architecture.gif)
+
+The diagram plays the life of one alert. In words:
+
+1. **Sight** reads what runs in your cluster or on a Docker host (read-only)
+   and stores it in Postgres as inventory.
+2. **CI** uploads an SBOM through **Bifröst**, the HTTP API. An SBOM from the
+   default branch becomes inventory too.
+3. The **image SBOM CronJob** makes SBOMs for images that have none and posts
+   them through Bifröst.
+4. **Scheduled loops** refresh advisories from OSV, NVD, the Kubernetes CVE
+   feed and EPSS, asking only about components you run, and the **Watchers**
+   poll release sources (see [the scheduled loops](#the-scheduled-loops)).
+5. The **matcher** joins inventory with advisories and opens or resolves
+   **findings**.
+6. **Gjallarhorn** sends each new alert once to every channel that covers
+   the finding's realm and severity.
+7. **You** triage findings and file oaths in the web console, the CLI or the
+   API, all through Bifröst.
+8. Heimdall serves Prometheus metrics on `/metrics` and can export traces
+   over OTLP.
 
 Heimdall is one Rust binary, one Deployment and one replica. All background work
 runs as tokio tasks in the same process. Postgres is the only state
