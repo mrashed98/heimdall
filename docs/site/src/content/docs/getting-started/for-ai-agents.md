@@ -53,7 +53,7 @@ heimdall keys create --name agent --scope read   # prints the key once
 | See a service's components | `GET /api/v1/services`, then `GET /api/v1/services/{id}/components` | read |
 | Check a build | `heimdall gate ...` in CI (exit `0` pass, `1` fail, `2` unverified) | ingest |
 | Check a build with no server | `heimdall scan --sbom sbom.json --fail-on high` | none |
-| Accept a risk for now | `POST /api/v1/oaths` with a `reason` and an `until` date | admin |
+| Accept a risk for now | `POST /api/v1/oaths` with `advisory_id`, `purl`, `service`, `realm` (or `all_realms`), `kind` (`snooze` or `ignore`) and a `reason`; `until` is required for a snooze | admin |
 
 Every parameter and response shape is in the
 [HTTP API reference](/heimdall/reference/http-api/). The words Heimdall uses
@@ -61,9 +61,10 @@ Every parameter and response shape is in the
 
 ## Rules worth knowing
 
-- **Exit code `2` is never a pass.** `gate` and `scan` return it when some
-  components could not be checked, or on any error. Treat it as "unknown",
-  not "clean".
+- **Exit code `2` is never a pass.** `gate` returns it when some components
+  could not be checked and nothing fails the build (a failing finding gives
+  `1`), or on any error. `scan` does the same unless `--fail-on none`. Treat
+  `2` as "unknown", not "clean".
 - **An oath needs a reason.** A snooze needs an end date; an ignore lasts 90
   days by default. Don't file one to make a gate pass without a person's
   say-so.

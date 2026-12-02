@@ -3,7 +3,7 @@ title: Architecture
 description: How Heimdall is put together, from the Bifröst API to Postgres.
 ---
 
-![Animated diagram of Heimdall's architecture. Inputs on the left (your cluster, CI, the image SBOM CronJob and you) reach Sight and Bifröst inside the Heimdall pod. Watchers poll advisory feeds and release sources. The matcher joins inventory with advisories in Postgres, and Gjallarhorn sends alerts to your channels.](/heimdall/diagrams/architecture.gif)
+![Animated diagram of Heimdall's architecture. Inputs on the left (your cluster, CI, the image SBOM CronJob and you) reach Sight and Bifröst inside the Heimdall pod. Scheduled loops refresh advisory feeds and Watchers poll release sources. The matcher joins inventory with advisories in Postgres, and Gjallarhorn sends alerts to your channels.](/heimdall/diagrams/architecture.gif)
 
 The diagram plays the life of one alert. In words:
 
@@ -13,15 +13,17 @@ The diagram plays the life of one alert. In words:
    default branch becomes inventory too.
 3. The **image SBOM CronJob** makes SBOMs for images that have none and posts
    them through Bifröst.
-4. **Watchers** poll OSV, NVD, the Kubernetes CVE feed, EPSS and release
-   sources, and ask only about components you run.
+4. **Scheduled loops** refresh advisories from OSV, NVD, the Kubernetes CVE
+   feed and EPSS, asking only about components you run, and the **Watchers**
+   poll release sources (see [the scheduled loops](#the-scheduled-loops)).
 5. The **matcher** joins inventory with advisories and opens or resolves
    **findings**.
-6. **Gjallarhorn** sends each new advisory or release once, to the team that
-   owns the service.
+6. **Gjallarhorn** sends each new alert once to every channel that covers
+   the finding's realm and severity.
 7. **You** triage findings and file oaths in the web console, the CLI or the
    API, all through Bifröst.
-8. Heimdall reports its own health on `/metrics` and over OTLP.
+8. Heimdall serves Prometheus metrics on `/metrics` and can export traces
+   over OTLP.
 
 Heimdall is one Rust binary, one Deployment and one replica. All background work
 runs as tokio tasks in the same process. Postgres is the only state

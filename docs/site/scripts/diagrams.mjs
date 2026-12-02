@@ -1,7 +1,7 @@
 // Renders the animated diagrams in public/diagrams/ from the scenes below.
 //
 //   node scripts/diagrams.mjs            # every scene
-//   node scripts/diagrams.mjs gate       # one scene, by name
+//   node scripts/diagrams.mjs ci-gate    # one scene, by name
 //
 // Each scene is boxes, arrows and a story: a list of steps, each lighting a
 // chain of arrows with a moving dot and a caption. Frames are drawn as SVG,
@@ -57,7 +57,7 @@ const architecture = {
     adv: { r: [330, 50, 260, 60], t: 'Advisory feeds', s: 'OSV · NVD · Kubernetes CVEs · EPSS' },
     rel: { r: [610, 50, 260, 60], t: 'Release sources', s: 'GitHub · endoflife.date · registries' },
     sight: { r: [335, 190, 155, 74], t: 'Sight', s: 'reads what runs' },
-    watchers: { r: [525, 190, 155, 74], t: 'Watchers', s: 'poll feeds on a timer' },
+    watchers: { r: [525, 190, 155, 74], t: 'Feeds · Watchers', s: 'scheduled loops' },
     metrics: { r: [715, 190, 155, 74], t: '/metrics · OTLP', s: 'JSON logs on stdout' },
     bifrost: { r: [335, 320, 155, 74], t: 'Bifröst', s: 'HTTP API + console' },
     matcher: { r: [525, 320, 155, 74], t: 'Matcher', s: 'inventory × advisories' },
@@ -87,11 +87,11 @@ const architecture = {
     { edges: ['clusterSight', 'sightPg'], c: 'Sight reads what runs in your cluster (read-only) and stores it as inventory.' },
     { edges: ['ciBif', 'bifPg'], c: 'CI uploads an SBOM through Bifröst; the default branch becomes inventory too.' },
     { edges: ['cronBif', 'bifPg'], c: 'A CronJob makes SBOMs for images that have none, so their packages count.' },
-    { edges: ['advWatch', 'watchMatch'], also: ['relWatch'], c: 'Watchers ask OSV, NVD and release sources only about what you run.' },
+    { edges: ['advWatch', 'watchMatch'], also: ['relWatch'], c: 'Scheduled loops refresh OSV, NVD and Kubernetes CVEs; Watchers poll release sources.' },
     { edges: ['pgMatch', 'matchPg'], c: 'The matcher joins inventory with advisories and opens or resolves findings.' },
-    { edges: ['matchGj', 'gjChan'], c: 'Gjallarhorn sends each new advisory or release once, to the right team.' },
+    { edges: ['matchGj', 'gjChan'], c: 'Gjallarhorn alerts once on each channel that covers the realm and severity.' },
     { edges: ['youBif'], c: 'You triage findings and file oaths in the console, CLI or API.' },
-    { edges: ['metProm'], c: 'Heimdall reports its own health as Prometheus metrics and traces.' },
+    { edges: ['metProm'], c: 'Heimdall serves Prometheus metrics on /metrics and exports traces over OTLP.' },
   ],
   final: 'Everything runs in one process; Postgres is the only state.',
 };

@@ -27,10 +27,10 @@ about it. It does four things:
 Alerts go to the [channels](/heimdall/guides/alert-channels/) you configure
 (Teams, Slack, Discord, Mattermost, Telegram, PagerDuty, Alertmanager, Jira,
 webhooks or email), grouped per advisory or release so one CVE is one card, and
-sent once. Heimdall is **not exposed to the internet**: the CI gate
+sent once. Alertmanager is the exception: it gets one alert per finding. Heimdall is **not exposed to the internet**: the CI gate
 runs on self-hosted runners that reach the in-cluster Service.
 
-![Animated diagram of Heimdall's architecture: your cluster, CI and the image SBOM CronJob feed an inventory; watchers fetch advisories and releases; the matcher turns matches into findings; Gjallarhorn sends alerts to your channels. Postgres holds all state.](/heimdall/diagrams/architecture.gif)
+![Animated diagram of Heimdall's architecture: your cluster, CI and the image SBOM CronJob feed an inventory; scheduled loops fetch advisories and Watchers fetch releases; the matcher turns matches into findings; Gjallarhorn sends alerts to your channels. Postgres holds all state.](/heimdall/diagrams/architecture.gif)
 
 [Architecture](/heimdall/concepts/architecture/) walks through the diagram step by step.
 
