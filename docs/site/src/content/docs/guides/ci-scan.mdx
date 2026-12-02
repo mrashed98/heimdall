@@ -68,7 +68,7 @@ runners only (amd64 or arm64).
 | `cache` | `true` | Keep OSV's answers between runs with `actions/cache/restore` and `actions/cache/save` (see [OSV cache](#osv-cache)). Needs runner 2.327.1 or later; set `false` on older self-hosted runners. |
 | `github-token` | `github.token` | Used for the GitHub Advisory Database fallback when OSV is down. |
 | `repository` | the action's own repository | `owner/name` that publishes the release binaries; the repository must be public. Set it when the action is used locally (`uses: ./`). |
-| `version` | `latest` | Release tag of the binary to download, such as `v0.6.0`. |
+| `version` | `latest` | Release tag of the binary to download, such as `v0.7.0`. |
 
 The scan step's `verdict` output is `pass`, `fail`, `unverified`, or `error`
 when the scan started but could not finish (syft failed, the SBOM could not be

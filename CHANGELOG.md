@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/mrashed98/heimdall/compare/v0.6.0...v0.7.0) (2026-12-02)
+
+
+### Features
+
+* **scan:** cache OSV answers between CI runs ([#76](https://github.com/mrashed98/heimdall/issues/76)) ([#113](https://github.com/mrashed98/heimdall/issues/113)) ([1942fd2](https://github.com/mrashed98/heimdall/commit/1942fd28d30961170320e9b88e2e138894364d47))
+* server-less scan action replacing Trivy, and license policy in CI ([#111](https://github.com/mrashed98/heimdall/issues/111)) ([132db9c](https://github.com/mrashed98/heimdall/commit/132db9c3701994f31109a1f5099815ed9e04b7f1))
+
 ## [0.6.0](https://github.com/mrashed98/heimdall/compare/v0.5.0...v0.6.0) (2026-11-30)
 
 
