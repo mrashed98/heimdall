@@ -11,6 +11,8 @@ binaries, checksums, container image tags and the Helm chart of each version.
 
 ## Unreleased
 
+## 0.7.0
+
 - **OSV cache for `heimdall scan`.** `--cache-dir` (and the action's `cache`
   input, on by default) keeps OSV's answers between runs: unchanged advisory
   records are not downloaded again, and when OSV is down a scan uses the

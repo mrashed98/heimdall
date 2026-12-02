@@ -23,7 +23,7 @@ inputs:
     description: GitHub repository (owner/name) that publishes the heimdall release binaries; the repository must be public.
     default: ${{ github.action_repository }}
   version:
-    description: Heimdall release to download (a tag such as v0.6.0, or latest).
+    description: Heimdall release to download (a tag such as v0.7.0, or latest).
     default: latest
   license-allow:
     description: Only these licenses pass (comma-separated SPDX ids or names, `*` wildcard). Empty allows any license not denied.
