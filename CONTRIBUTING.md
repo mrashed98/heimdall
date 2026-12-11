@@ -6,6 +6,27 @@ and what a pull request needs before it can merge.
 By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Found a security
 problem? Please read [SECURITY.md](SECURITY.md) instead of opening an issue.
 
+## Your first pull request
+
+The rules below look long, but a first contribution needs much less:
+
+1. Pick an issue labelled
+   [`good first issue`](https://github.com/mrashed98/heimdall/labels/good%20first%20issue)
+   or [`help wanted`](https://github.com/mrashed98/heimdall/labels/help%20wanted),
+   and leave a comment so nobody else starts on it. Questions are welcome in the issue.
+2. Fork the repository and set up Rust (stable) and Docker. That is enough
+   for most Rust changes: start the dev database as in
+   [Getting set up](#getting-set-up), then run `cargo fmt`,
+   `cargo clippy --all-targets -- -D warnings` and `cargo test`. Changes to the
+   console (`web/`) or the docs site (`docs/site/`) also need Node.
+3. Open the pull request. CI runs every other check (Helm, audit, licenses,
+   images, docs) for you, and the maintainer posts the `review-pr` status
+   described below; you do not need the Claude CLI or push access.
+
+Heimdall is built with help from Claude Code, and many commits are co-authored
+by it. AI-assisted pull requests are welcome when you have read, understood
+and tested every line you send.
+
 ## How changes flow
 
 `main` is protected. Nothing lands on it except through a pull request that:
