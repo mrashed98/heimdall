@@ -12,16 +12,28 @@ The rules below look long, but a first contribution needs much less:
 
 1. Pick an issue labelled
    [`good first issue`](https://github.com/mrashed98/heimdall/labels/good%20first%20issue)
-   or [`help wanted`](https://github.com/mrashed98/heimdall/labels/help%20wanted),
-   and leave a comment so nobody else starts on it. Questions are welcome in the issue.
-2. Fork the repository and set up Rust (stable) and Docker. That is enough
-   for most Rust changes: start the dev database as in
-   [Getting set up](#getting-set-up), then run `cargo fmt`,
-   `cargo clippy --all-targets -- -D warnings` and `cargo test`. Changes to the
-   console (`web/`) or the docs site (`docs/site/`) also need Node.
-3. Open the pull request. CI runs every other check (Helm, audit, licenses,
-   images, docs) for you, and the maintainer posts the `review-pr` status
-   described below; you do not need the Claude CLI or push access.
+   or [`help wanted`](https://github.com/mrashed98/heimdall/labels/help%20wanted).
+   If those lists are empty, any [open issue](https://github.com/mrashed98/heimdall/issues)
+   is fair game: ask in it whether it suits a first change. Leave a comment to
+   say you are working on it, so others know. Questions are welcome in the issue.
+2. Fork the repository on GitHub, then clone your fork and start the dev
+   database. Rust (stable) and Docker are enough for most Rust changes:
+
+   ```bash
+   git clone https://github.com/<your-user>/heimdall.git
+   cd heimdall
+   git remote add upstream https://github.com/mrashed98/heimdall.git
+   docker compose -f docker-compose.dev.yml up -d            # Postgres on localhost:5433
+   export DATABASE_URL=postgres://heimdall:heimdall@localhost:5433/heimdall
+   cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
+   ```
+
+   Changes to the console (`web/`) or the docs site (`docs/site/`) also need
+   Node and the `npm ci` steps in [Getting set up](#getting-set-up).
+3. Push a branch to your fork and open the pull request. CI runs every other
+   check (Helm, audit, licenses, images, docs) for you, and the maintainer
+   posts the `review-pr` status described below; you do not need the Claude
+   CLI or push access.
 
 Heimdall is built with help from Claude Code, and many commits are co-authored
 by it. AI-assisted pull requests are welcome when you have read, understood

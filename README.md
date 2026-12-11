@@ -47,16 +47,18 @@ POSTGRES_PASSWORD=$(openssl rand -hex 24)
 HEIMDALL_BOOTSTRAP_ADMIN_KEY=hd_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
 HEIMDALL_SECRET_KEY=$(openssl rand -base64 32)
 EOF
+chmod 600 .env                     # it holds the database password and admin keys
 echo 'realms: [prod]' > heimdall.yaml
 docker compose up -d
 ```
 
 Open <http://localhost:8080> and sign in with the `HEIMDALL_BOOTSTRAP_ADMIN_KEY`
 from `.env`. Keep a copy of `HEIMDALL_SECRET_KEY`: without it, channel secrets
-saved in the console cannot be read back. From there, add alert channels,
-watchers and declared components
-([Install without Kubernetes](https://mrashed98.github.io/heimdall/getting-started/without-kubernetes/)),
-or install the Helm chart on a cluster ([Deploy on Kubernetes](#deploy-on-kubernetes-helm)).
+saved in the console cannot be read back. Add alert channels in the console,
+and release watchers and declared components in `heimdall.yaml` (then
+`docker compose restart heimdall`); see
+[Install without Kubernetes](https://mrashed98.github.io/heimdall/getting-started/without-kubernetes/).
+On a cluster, install the Helm chart instead ([Deploy on Kubernetes](#deploy-on-kubernetes-helm)).
 
 Only want a CI check? [Scanning in CI without a server](https://mrashed98.github.io/heimdall/guides/ci-scan/)
 replaces `trivy-action` with no Heimdall server at all.
